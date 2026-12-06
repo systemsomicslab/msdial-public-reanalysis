@@ -674,6 +674,7 @@ class Runner:
         self._resource_failures = 0
         self._resource_reason = ''
         self._resource_watch = {}
+        self._uncommitted_console_jobs = set()
         self._resource_pause_recorded = False
 
     # ---- time and small helpers ------------------------------------------------------------------
@@ -1199,6 +1200,7 @@ class Runner:
                     reconciled=False
                 if not reconciled:
                     self.reconcile()
+                    self._uncommitted_console_jobs.clear()
                     reconciled=True
                 if terminal_before is None:
                     terminal_before=len(self.ledger.units(ledger_module.TERMINAL_STATES))
@@ -1261,6 +1263,9 @@ class Runner:
 
     def _watch_resource_jobs(self):
         from .resource_guard import transient_resource_error
+        # The backend may have started a Console just before its ledger transition failed.
+        for job_id in tuple(self._uncommitted_console_jobs):
+            self._observe_resource_job(job_id)
         try:
             units=self.ledger.units(IN_FLIGHT)
             self._resource_watch={u['unit_key']:u for u in units}
@@ -1286,13 +1291,17 @@ class Runner:
                 job_id=unit.get(JOB_COLUMN.get(unit['state'],''))
                 if job_id:
                     # Read-only observation while the ledger cannot commit; repeat it normally after recovery.
-                    try:
-                        self.ports.interactive.job(job_id)
-                    except (MemoryError, sqlite3.OperationalError) as poll_error:
-                        if not transient_resource_error(poll_error):
-                            raise
-                    except (OSError, TimeoutError):
-                        pass  # Retry observation; do not declare the live Console lost.
+                    self._observe_resource_job(job_id)
+
+    def _observe_resource_job(self, job_id):
+        from .resource_guard import transient_resource_error
+        try:
+            self.ports.interactive.job(job_id)
+        except (MemoryError, sqlite3.OperationalError) as error:
+            if not transient_resource_error(error):
+                raise
+        except (OSError, TimeoutError):
+            pass  # Retry observation; do not declare the live Console lost.
 
     def _recover_resource_pause(self):
         if self._resource_retry_at is not None and self.now()<self._resource_retry_at:
@@ -3200,10 +3209,12 @@ class Runner:
         if not job:
             job = started_console_job(self._manifest(unit), kind, since, self._known_jobs(unit["unit_key"]))
         if job:
+            self._uncommitted_console_jobs.add(job)
             self._move(
                 unit, target, boundary="4", **{column: job}, console_job=(run_id, job),
                 close_attempt=(attempt, "ok", False, {"job_id": job}),
             )
+            self._uncommitted_console_jobs.discard(job)
             return True
         if result.get("ok") is not False:
             result = {"ok": False, "reason": "not_started", "detail": result.get("message") or result.get("error")}

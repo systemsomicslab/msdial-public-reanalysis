@@ -144,6 +144,39 @@ class ResourceTests(unittest.TestCase):
                 sleep=sleeps.append,
             )
 
+    def test_console_is_observed_if_its_start_succeeds_but_ledger_recording_cannot_allocate(
+        self,
+    ):
+        world = self.world()
+        with world.open() as book:
+            runner = world.runner(book)
+            original_move = runner._move
+            original_job = world.interactive.job
+            failed = []
+            observed = []
+
+            def move(unit, target, **kwargs):
+                if target == "running" and not failed:
+                    failed.append(True)
+                    raise MemoryError("after Console start, before ledger transition")
+                return original_move(unit, target, **kwargs)
+
+            def job(job_id):
+                if runner._resource_retry_at is not None:
+                    observed.append(job_id)
+                return original_job(job_id)
+
+            with (
+                patch.object(runner, "_move", side_effect=move),
+                patch.object(world.interactive, "job", side_effect=job),
+            ):
+                runner.run(until_idle=True, max_iterations=2000)
+            self.assertTrue(failed)
+            self.assertTrue(observed)
+            self.assertEqual(book.unit("u1")["state"], "done")
+            self.assertEqual(book.unit("u1")["failures"], 0)
+            self.assertEqual(world.interactive.console_starts.count(("u1", "run")), 1)
+
     def check_old_runner(self, version):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "ledger.sqlite"
