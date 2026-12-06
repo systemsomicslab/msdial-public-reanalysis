@@ -144,8 +144,13 @@ class UnapprovedCampaignTests(unittest.TestCase):
                 self.assertIn("which records the approval into it", err)
                 self.assertEqual(ledger.ledger_state(self.ledger_path)["state"], ledger.LEDGER_EMPTY)
                 self.assertEqual(_sha256(self.ledger_path), digest, "nothing is written to it")
-        self.assertEqual(sorted(path.name for path in self.directory.iterdir() if path.name.startswith("ledger")),
-                         ["ledger.sqlite"], "no -wal or -shm file is left beside it")
+        # mode=ro may create SQLite coordination sidecars for a WAL-mode file. Unlike the old rw
+        # open/close it must not checkpoint the database just to remove those files.
+        names = {path.name for path in self.directory.iterdir() if path.name.startswith("ledger")}
+        self.assertLessEqual(names, {"ledger.sqlite", "ledger.sqlite-wal", "ledger.sqlite-shm"})
+        wal = Path(str(self.ledger_path) + "-wal")
+        if wal.exists():
+            self.assertEqual(wal.stat().st_size, 0, "read-only inspection wrote no WAL frames")
 
     def test_an_approved_ledger_is_still_opened(self) -> None:
         world = fakes.World(self.root / "approved", ["u1"])

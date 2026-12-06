@@ -325,6 +325,7 @@ class CampaignPolicy:
     outage_units: int = 3
     prefetch: int = 0
     poll_seconds: float = 30.0
+    minimum_available_commit_gib: float = 40.0
     busy_retry_seconds: float = 120.0
     # A campaign fault (a backend that will not answer, a repository outage) is looked at again after this
     # long, and the step retried; it pauses again if the fault is still there.
@@ -391,6 +392,10 @@ class CampaignPolicy:
         return policy
 
     def validate(self) -> None:
+        import math
+        floor=self.minimum_available_commit_gib
+        if isinstance(floor,bool) or not isinstance(floor,(int,float)) or not math.isfinite(floor) or floor<0:
+            raise ValueError('minimum_available_commit_gib must be finite and nonnegative.')
         if self.max_attempts < 1:
             raise ValueError("max_attempts is at least 1.")
         if len(self.retry_delays_seconds) < self.max_attempts - 1:
@@ -440,12 +445,14 @@ UNREADABLE_REPLY_ERRORS = frozenset({"JSONDecodeError", "UnicodeDecodeError"})
 # The four pauses of the whole campaign: what every unit would meet alike. Each lifts by itself once its
 # cause has gone (2026-10-02 for the first three, 2026-10-03 for the backend).
 CAMPAIGN_PAUSES = {
+    "resource": "insufficient commit capacity or a transient ledger resource error",
     "pin": "a pin change",
     "disk": "a short disk",
     "outage": "a repository outage",
     "backend": "an Interactive backend that does not answer",
 }
 _PAUSE_LIFTS = {
+    "resource": "by itself after 1, 2, 5, then 10 minute retries when resources and ledger reads recover; in-flight jobs remain watched",
     "pin": "by itself, once the pinned identities match the approved manifest again",
     "disk": "by itself, once no unit waits for space",
     "outage": "by itself, at the fault recheck (fault_recheck_seconds), when a download is tried again",

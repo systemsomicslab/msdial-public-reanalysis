@@ -1,5 +1,8 @@
 # Claude Code MS-DIAL repository reanalysis workspace
 
+Campaign resource exhaustion and the configurable 40-GiB Windows commit-capacity
+floor are documented in [Campaign resource pause](docs/campaign-resource-pause.md).
+
 This local workspace connects Claude Code to two independently testable MCP
 servers:
 

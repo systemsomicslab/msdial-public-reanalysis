@@ -118,8 +118,8 @@ class RetryTests(unittest.TestCase):
             with self.subTest(result=result):
                 self.assertEqual(policy.classify_result(result), policy.FAILED)
 
-    def test_the_four_pauses_of_the_whole_campaign_are_named(self) -> None:
-        self.assertEqual(set(policy.CAMPAIGN_PAUSES), {"pin", "disk", "outage", "backend"})
+    def test_the_five_pauses_of_the_whole_campaign_are_named(self) -> None:
+        self.assertEqual(set(policy.CAMPAIGN_PAUSES), {"pin", "disk", "outage", "backend", "resource"})
         self.assertEqual(policy.pause_name("backend"), "an Interactive backend that does not answer")
         for kind in policy.CAMPAIGN_PAUSES:
             with self.subTest(kind=kind):

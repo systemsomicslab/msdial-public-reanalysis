@@ -13,7 +13,7 @@ profile, in a temporary folder or inside a code checkout instead of any root off
 which it makes: no campaign reads that root, so it protects none.
 
 The process tests start a stand-in for Interactive's app.py (test_campaign_backend_lifetime.FAKE_APP) on scratch
-ports 8790, 8795 and 8796, never Interactive itself, and stop every process they started.
+an OS-selected scratch port, 8795 and 8796, never Interactive itself, and stop every process they started.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ import io
 import json
 import os
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -415,7 +416,11 @@ class BackendRootProcessTests(unittest.TestCase):
         self.assertIn("started for no workspace root", refused["detail"])
 
     def test_the_backend_the_runner_starts_serves_the_campaigns_root(self) -> None:
-        port, production = 8790, self.directory / "production"
+        # Never compete with a pre-existing backend on a fixed port.
+        with socket.socket() as scratch:
+            scratch.bind(("127.0.0.1", 0))
+            port = scratch.getsockname()[1]
+        production = self.directory / "production"
         self.assertTrue(lifetime._port_free(port), f"scratch port {port} is in use")
         supervisor = self.supervisor(port, production)
         started = supervisor.ensure()

@@ -1417,7 +1417,7 @@ class FaultTests(Base):
         summary = machine.export_status(book)[0]["summary"]
         self.assertEqual(summary["paused"]["name"], "an Interactive backend that does not answer")
         self.assertTrue(summary["paused"]["lifts"].startswith("by itself, at the fault recheck"))
-        self.assertEqual(sorted(summary["campaign_pauses"]), ["backend", "disk", "outage", "pin"])
+        self.assertEqual(sorted(summary["campaign_pauses"]), ["backend", "disk", "outage", "pin", "resource"])
         self.assertEqual([row for row in book.attempts() if row["counted"]], [])
         world.clock.sleep(1800)
         runner.iterate()
