@@ -272,7 +272,7 @@ IDLE = ("pending",) + ledger_module.WAITING_STATES
 # Pauses under which nothing new starts; jobs already running are still watched to their end. This runner
 # makes no "contract" pause (it holds the unit instead, contract_held); one an earlier runner left in the
 # ledger still blocks until an operator resumes.
-BLOCKING_PAUSES = ("operator", "contract", "pin") + ledger_module.FAULT_PAUSES
+BLOCKING_PAUSES = ("operator", "contract", "pin", "resource") + ledger_module.FAULT_PAUSES
 # Units held for a recheck that comes by itself (and at an operator's recheck-held), counted nothing.
 HELD_STATES = ledger_module.HELD_STATES
 # A unit's end once its outputs exist, and the discard that ends one without them. A step here that raises
@@ -393,6 +393,7 @@ class Ports:
     clock: Any
     pins: Any
     backend: Any = None
+    available_commit: Any = None
 
 
 def _releases_hold(unit: Mapping[str, Any]) -> bool:
@@ -669,6 +670,11 @@ class Runner:
         self._download_only_units: dict[str, dict[str, Any]] | None = None
         # What the approval recorded of each polarity-split child (its polarity_split_planned event), by unit key.
         self._polarity_split_units: dict[str, dict[str, Any]] | None = None
+        self._resource_retry_at = None
+        self._resource_failures = 0
+        self._resource_reason = ''
+        self._resource_watch = {}
+        self._resource_pause_recorded = False
 
     # ---- time and small helpers ------------------------------------------------------------------
 
@@ -1176,23 +1182,131 @@ class Runner:
     def run(
         self, *, until_idle: bool = False, max_units: int | None = None, max_iterations: int | None = None
     ) -> dict[str, Any]:
-        self.reconcile()
-        terminal_before = len(self.ledger.units(ledger_module.TERMINAL_STATES))
+        from .resource_guard import transient_resource_error
+        reconciled=False
+        terminal_before=None
         iterations = 0
         while not self.stop():
-            progressed = self.iterate()
             iterations += 1
-            if until_idle and self.idle():
-                break
-            if max_units is not None and (
-                len(self.ledger.units(ledger_module.TERMINAL_STATES)) - terminal_before >= max_units
-            ):
-                break
-            if max_iterations is not None and iterations >= max_iterations:
-                break
-            if not progressed:
-                self.ports.clock.sleep(self._sleep_seconds())
-        return summary(self.ledger)
+            try:
+                if self._resource_retry_at is not None or self._paused()=='resource':
+                    if not self._recover_resource_pause():
+                        self._watch_resource_jobs()
+                        if max_iterations is not None and iterations>=max_iterations:
+                            break
+                        self.ports.clock.sleep(min(float(self.policy.poll_seconds),30.0))
+                        continue
+                    reconciled=False
+                if not reconciled:
+                    self.reconcile()
+                    reconciled=True
+                if terminal_before is None:
+                    terminal_before=len(self.ledger.units(ledger_module.TERMINAL_STATES))
+                self._resource_watch={u['unit_key']:u for u in self.ledger.units(IN_FLIGHT)}
+                progressed = self.iterate()
+                if until_idle and self._resource_retry_at is None and self.idle():
+                    break
+                if max_units is not None and len(self.ledger.units(ledger_module.TERMINAL_STATES))-terminal_before>=max_units:
+                    break
+                if max_iterations is not None and iterations >= max_iterations:
+                    break
+                if not progressed:
+                    self.ports.clock.sleep(self._sleep_seconds())
+            except (MemoryError,sqlite3.OperationalError) as error:
+                if not transient_resource_error(error):
+                    raise
+                self._enter_resource_pause(error)
+                self._watch_resource_jobs()
+                if max_iterations is not None and iterations>=max_iterations:
+                    break
+                self.ports.clock.sleep(min(float(self.policy.poll_seconds),30.0))
+        try:
+            return summary(self.ledger)
+        except (MemoryError,sqlite3.OperationalError) as error:
+            if not transient_resource_error(error):
+                raise
+            return {'campaign_id':self.campaign['campaign_id'],'paused':{'kind':'resource','reason':str(self.redact(str(error)))}}
+
+    def _commit_capacity_ok(self):
+        from .resource_guard import available_commit_bytes
+        floor=float(self.policy.minimum_available_commit_gib)*1024**3
+        if floor==0:
+            return True
+        try:
+            available=(self.ports.available_commit or available_commit_bytes)()
+        except OSError as error:
+            raise MemoryError(f'Available commit probe could not be read: {error}') from error
+        if available is None:
+            return True  # GlobalMemoryStatusEx is Windows-only; no physical-RAM substitute is invented.
+        if available<floor:
+            raise MemoryError(f'Available commit {available} bytes is below policy floor {int(floor)} bytes')
+        return True
+
+    def _enter_resource_pause(self,error):
+        from .resource_guard import BACKOFF_SECONDS,transient_resource_error
+        self._resource_failures+=1
+        delay=BACKOFF_SECONDS[min(self._resource_failures-1,len(BACKOFF_SECONDS)-1)]
+        self._resource_reason=f'{type(error).__name__}: {self.redact(str(error))}'
+        self._resource_retry_at=self.now()+timedelta(seconds=delay)
+        self._resource_pause_recorded=False
+        try:
+            self._pause('resource',self._resource_reason)
+            self._event('resource_wait',{'error':self._resource_reason,'retry_at':policy.iso(self._resource_retry_at),
+                                        'minimum_available_commit_gib':self.policy.minimum_available_commit_gib})
+            self._resource_pause_recorded=True
+        except (MemoryError,sqlite3.OperationalError) as recording_error:
+            if not transient_resource_error(recording_error):
+                raise
+            # A ledger unable to allocate cannot record its own failure yet. Keep it for the first safe write.
+
+    def _watch_resource_jobs(self):
+        from .resource_guard import transient_resource_error
+        try:
+            units=self.ledger.units(IN_FLIGHT)
+            self._resource_watch={u['unit_key']:u for u in units}
+        except (MemoryError,sqlite3.OperationalError) as error:
+            if not transient_resource_error(error):
+                raise
+            units=list(self._resource_watch.values())
+            if not units:
+                try:
+                    slot=self.ledger.slot()
+                    if slot:
+                        units=[self.ledger.unit(slot['unit_key'])]
+                except (MemoryError,sqlite3.OperationalError) as error:
+                    if not transient_resource_error(error):
+                        raise
+                    units=[]
+        for unit in units:
+            try:
+                self._guard(self.ledger.unit(unit['unit_key']))
+            except (MemoryError,sqlite3.OperationalError) as error:
+                if not transient_resource_error(error):
+                    raise
+                job_id=unit.get(JOB_COLUMN.get(unit['state'],''))
+                if job_id:
+                    # Read-only observation while the ledger cannot commit; repeat it normally after recovery.
+                    try:
+                        self.ports.interactive.job(job_id)
+                    except (MemoryError, sqlite3.OperationalError) as poll_error:
+                        if not transient_resource_error(poll_error):
+                            raise
+                    except (OSError, TimeoutError):
+                        pass  # Retry observation; do not declare the live Console lost.
+
+    def _recover_resource_pause(self):
+        if self._resource_retry_at is not None and self.now()<self._resource_retry_at:
+            return False
+        self.ledger.units()  # Probe the failing full read before lifting the pause.
+        self._commit_capacity_ok()
+        if not self._resource_pause_recorded and self._resource_reason:
+            self._pause('resource',self._resource_reason)
+            self._event('resource_wait',{'error':self._resource_reason,'recorded_after_recovery':True})
+        self.ledger.resume(self.stamp(),kinds=['resource'],detail={'resource_recovered':True})
+        self._resource_retry_at=None
+        self._resource_failures=0
+        self._resource_reason=''
+        return True
 
     def idle(self) -> bool:
         """Every unit has ended, or waits on a disk that could never hold it, or on space that nothing left
@@ -1348,7 +1462,7 @@ class Runner:
                 end_console_run=self._open_console_end(current, "stopped"),
             )
             return True
-        except (ledger_module.LedgerError, sqlite3.Error):
+        except (MemoryError, ledger_module.LedgerError, sqlite3.Error):
             raise
         except Exception as error:  # noqa: BLE001 - a defect in one step fails that unit, not the campaign
             current = self.ledger.unit(unit["unit_key"])
@@ -1709,6 +1823,8 @@ class Runner:
     def _pin_differences(self) -> list[str]:
         try:
             current = self.ports.pins.current()
+        except (MemoryError, sqlite3.OperationalError):
+            raise
         except Exception as error:  # noqa: BLE001 - an unreadable pin is a changed pin
             return [f"unreadable: {type(error).__name__}: {error}"]
         return policy.pin_differences(self.pins, current)
@@ -3022,6 +3138,8 @@ class Runner:
             return False
         try:
             return said(reader(job_id) or [])
+        except (MemoryError, sqlite3.OperationalError):
+            raise
         except Exception:  # noqa: BLE001 - a log that cannot be read leaves the failure an ordinary one
             return False
 
@@ -3029,6 +3147,11 @@ class Runner:
         """One Console start, recorded before the call (the Console run and its attempt) and adopted
         from the unit manifest when the reply is lost."""
         diagnostic = kind == "tuning"
+        try:
+            self._commit_capacity_ok()
+        except (MemoryError,OSError) as error:
+            self._enter_resource_pause(error)
+            return False
         held = self._download_only(unit)
         if held is not None:
             # Never reached through the states; should a unit get here all the same, no Console starts for it.
@@ -3202,6 +3325,8 @@ class Runner:
                 result = dict(switch(manifest_path=unit["manifest_path"], failed_job_ids=[job_id],
                                      authorization_path=self._authorization(unit),
                                      extractor_path=str((self.pins.get("extractor") or {}).get("path") or "")) or {})
+            except (MemoryError, sqlite3.OperationalError):
+                raise
             except Exception as error:  # noqa: BLE001 - a switch that raises is no switch; the retry goes on as before
                 result = {"ok": False, "reason": "exception", "error_type": type(error).__name__, "detail": str(error)}
         record = policy.wiff_fallback_record({policy.WIFF_FALLBACK_FIELD: result.get(policy.WIFF_FALLBACK_FIELD)})
@@ -3250,6 +3375,8 @@ class Runner:
                                      authorization_path=self._authorization(unit),
                                      extractor_path=str((self.pins.get("extractor") or {}).get("path") or ""),
                                      rule=policy.WIFF_FIRST_RULE) or {})
+            except (MemoryError, sqlite3.OperationalError):
+                raise
             except Exception as error:  # noqa: BLE001 - a switch that raises is no switch; the unit runs on its .wiff2
                 result = {"ok": False, "reason": "exception", "error_type": type(error).__name__, "detail": str(error)}
         record = policy.wiff_fallback_record({policy.WIFF_FALLBACK_FIELD: result.get(policy.WIFF_FALLBACK_FIELD)})
@@ -3768,7 +3895,7 @@ class Runner:
         report = self.directory / "gate" / unit["unit_key"] / f"{number:02d}-{point}.json"
         try:
             return dict(self.ports.gate.run(str(workspace), point, report))
-        except (ledger_module.LedgerError, sqlite3.Error):
+        except (MemoryError, ledger_module.LedgerError, sqlite3.Error):
             raise
         except Exception as error:  # noqa: BLE001 - a gate that could not run gives no report; it fails no unit
             return {**not_started, "detail": f"The gate could not be run: {type(error).__name__}: {error}"}
@@ -4017,7 +4144,7 @@ class Runner:
         for unit in held:
             try:
                 raw, _detail = self._release_held(unit)
-            except sqlite3.Error:
+            except (MemoryError, sqlite3.Error):
                 raise
             except Exception as error:  # noqa: BLE001 - an ended unit's raw data are looked at again next time
                 self._event("held_recheck_error", {"error_type": type(error).__name__, "detail": str(error)}, unit["unit_key"])

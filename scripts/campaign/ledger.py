@@ -52,7 +52,8 @@ from urllib.parse import quote
 # the same way. 6 (2026-11-20): the terminal state kept, a download-only unit (plan --download-only-held) whose raw data
 # were downloaded and are kept for a person's review, never run and never deleted by the campaign; a ledger of schema 5
 # is brought to 6 the same way.
-SCHEMA_VERSION = 6
+# 7 adds the resource pause to runner's CHECK; every older schema rebuilds runner as well.
+SCHEMA_VERSION = 7
 
 ACTIVE_STATES = (
     "pending", "class_settled", "handoff_ready",
@@ -107,7 +108,7 @@ ATTEMPT_OUTCOMES = (
 # campaign (2026-10-02 and 2026-10-03), each lifting by itself: backend, an Interactive backend that does not
 # answer, and outage, a repository outage, are looked at again after fault_recheck_seconds. fault: either of
 # those two as a runner before 2026-10-03 recorded it, lifted at the same recheck.
-PAUSE_KINDS = ("operator", "contract", "pin", "backend", "outage", "fault", "disk")
+PAUSE_KINDS = ("operator", "contract", "pin", "resource", "backend", "outage", "fault", "disk")
 # The pauses the fault recheck lifts.
 FAULT_PAUSES = ("backend", "outage", "fault")
 # A pause never gives way to a lesser one: a disk that runs short while the operator has paused the
@@ -568,11 +569,12 @@ class Ledger:
     # (the pauses backend, outage); 3 widened unit's threshold_step to the finer step and added the step rule's
     # columns; 4 widened the states of unit and transition (disposition_held); 5 widened them again
     # (invalidated_after_done), and 6 again (kept).
-    _REBUILT = {1: ("unit", "transition", "request", "runner"), 2: ("unit",), 3: ("unit", "transition"),
-                4: ("unit", "transition"), 5: ("unit", "transition")}
+    _REBUILT = {1: ("unit", "transition", "request", "runner"), 2: ("unit", "runner"),
+                3: ("unit", "transition", "runner"), 4: ("unit", "transition", "runner"),
+                5: ("unit", "transition", "runner"), 6: ("runner",)}
 
     def _migrate(self, version: int) -> None:
-        """Bring a schema 1, 2, 3, 4 or 5 ledger to SCHEMA_VERSION, in one transaction, keeping every row it holds.
+        """Bring a schema 1 through 6 ledger to SCHEMA_VERSION, in one transaction, keeping every row it holds.
 
         SQLite cannot widen a CHECK constraint in place, so each table whose CHECK names a widened list is
         made anew from SCHEMA, filled from the old one by the old one's columns (a column a later schema
@@ -1231,14 +1233,17 @@ class Heartbeat:
         self._thread.join(timeout=5)
 
     def _run(self) -> None:
-        connection = sqlite3.connect(str(self.path), isolation_level=None, timeout=30.0)
+        connection = None
         try:
             while not self._stop.wait(self.interval):
                 try:
+                    if connection is None:
+                        connection=sqlite3.connect(str(self.path), isolation_level=None, timeout=30.0)
                     connection.execute(
                         "UPDATE runner SET heartbeat_at = ? WHERE id = 1 AND pid = ?", (self.clock(), self.pid)
                     )
-                except sqlite3.Error:
+                except (sqlite3.Error, MemoryError):
                     pass
         finally:
-            connection.close()
+            if connection is not None:
+                connection.close()

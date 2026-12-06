@@ -1581,7 +1581,7 @@ class World:
 
     def ports(self) -> machine.Ports:
         return machine.Ports(interactive=self.interactive, catalog=self.catalog, gate=self.gate, disk=self.disk,
-                             clock=self.clock, pins=self.pin_source)
+                             clock=self.clock, pins=self.pin_source, available_commit=lambda:1024**4)
 
     def open(self, commit_hook=None) -> ledger_module.Ledger:
         return ledger_module.Ledger(self.ledger_path, commit_hook=commit_hook, durable=False)

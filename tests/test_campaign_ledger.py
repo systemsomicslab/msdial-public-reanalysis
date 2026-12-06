@@ -604,7 +604,7 @@ class SchemaFiveMigrationTests(unittest.TestCase):
     def test_a_schema_5_ledger_is_migrated_and_takes_kept(self) -> None:
         with ledger.Ledger(self.old) as book:
             db = book.connection
-            self.assertEqual(db.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0], "6")
+            self.assertEqual(db.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0], "7")
             for table, (columns, rows) in self.rows.items():
                 with self.subTest(table=table):
                     self.assertEqual([tuple(row) for row in db.execute(f"SELECT {columns} FROM {table}")],

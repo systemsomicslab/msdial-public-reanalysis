@@ -842,7 +842,14 @@ def command_run(args: argparse.Namespace) -> int:
     # starts a runner every hour, and each one on a finished campaign used to lock the Catalog and start a
     # backend that nothing then stopped. It still releases a Catalog lock this campaign's dead runner left. A campaign
     # not approved yet is refused there, before any ledger is opened or made (2026-10-15).
-    finished = _no_work_left(args)
+    from campaign.resource_guard import retry_resource_read
+
+    def resource_read(operation):
+        return retry_resource_read(operation, on_wait=lambda error, delay: print(
+            f"Resource pause during ledger read ({type(error).__name__}); retry in {delay} seconds.",
+            file=sys.stderr))
+
+    finished = resource_read(lambda: _no_work_left(args))
     if finished is not None:
         return finished
     try:
@@ -906,11 +913,12 @@ def command_run(args: argparse.Namespace) -> int:
                       f"{'; ' + origin['warning'] if origin.get('warning') else ''}.", file=sys.stderr)
         if args.prefetch is not None and args.prefetch != environment.policy.prefetch:
             book.event("prefetch_changed", _now(), {"from": environment.policy.prefetch, "to": args.prefetch})
-        runner = machine.Runner(book, environment.ports(), resources=environment.resources, stop=lambda: stopping["now"])
+        runner = resource_read(lambda: machine.Runner(
+            book, environment.ports(), resources=environment.resources, stop=lambda: stopping["now"]))
         if args.prefetch is not None:
             runner.policy = policy.CampaignPolicy.from_dict({**runner.policy.as_dict(), "prefetch": args.prefetch})
         result = runner.run(until_idle=args.until_idle, max_units=args.max_units)
-        if runner.idle():
+        if not stopping["now"] and resource_read(runner.idle):
             environment.catalog.unlock(approval["approval_id"])
         _print(result)
         return EXIT_OK
