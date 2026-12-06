@@ -178,16 +178,12 @@ class ResourceTests(unittest.TestCase):
             self.assertEqual(world.interactive.console_starts.count(("u1", "run")), 1)
 
     def check_old_runner(self, version):
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "ledger.sqlite"
-            old = sqlite3.connect(path)
-            old.executescript(ledger.SCHEMA.replace("'resource', ", ""))
-            old.execute("INSERT INTO meta VALUES('schema_version',?)", (str(version),))
-            old.execute("UPDATE runner SET pid=1234 WHERE id=1")
-            old.commit()
-            old.close()
-            with ledger.Ledger(path, durable=False) as book:
-                self.assertEqual(book.runner()["pid"], 1234)
+        from test_campaign_migration_access import legacy_ledger
+        world = self.world()
+        path = legacy_ledger(world, version)
+        with patch.object(ledger, '_running_code_identity', return_value=world.pins['gate']):
+            with ledger.Ledger(path, durable=False, migration_action='run') as book:
+                self.assertEqual(book.campaign()['campaign_id'], 'test-campaign')
                 book.pause("resource", "test", "2026-12-06T00:00:00+00:00")
                 self.assertEqual(book.runner()["pause_kind"], "resource")
                 self.assertEqual(

@@ -33,6 +33,8 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+import socket
+from datetime import datetime, timezone
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Mapping
@@ -53,6 +55,7 @@ from urllib.parse import quote
 # were downloaded and are kept for a person's review, never run and never deleted by the campaign; a ledger of schema 5
 # is brought to 6 the same way.
 # 7 adds the resource pause to runner's CHECK; every older schema rebuilds runner as well.
+# The historical migrations above now require the explicit approved run/resume gate below, never an ordinary open.
 SCHEMA_VERSION = 7
 
 ACTIVE_STATES = (
@@ -431,10 +434,8 @@ def ledger_state(path: str | Path) -> dict[str, Any]:
     """{"state", "rows", "detail"} for the ledger file at `path`, read without creating or changing it.
 
     `state` is LEDGER_ABSENT, LEDGER_EMPTY, LEDGER_HELD or LEDGER_UNREADABLE; `rows` counts the campaign, approval
-    and unit rows; `detail` says why a file is unreadable. A Ledger is never opened here: opening one creates its
-    file, writes its schema and brings an older schema up to date. The file is opened by a URI that never creates
-    one (mode=rw, which also lets SQLite remove the -wal and -shm files it opens beside a WAL ledger when it
-    closes; mode=ro where the file cannot be opened for writing), and only read."""
+    and unit rows; `detail` says why a file is unreadable. A Ledger is never opened here; a missing file is
+    not created and an older schema is not migrated. The connection uses mode=ro, never a writable fallback."""
     location = Path(path)
     if not location.is_file():
         return {"state": LEDGER_ABSENT, "rows": {}, "detail": ""}
@@ -454,13 +455,47 @@ def ledger_state(path: str | Path) -> dict[str, Any]:
 
 
 def _connect_existing(location: Path) -> sqlite3.Connection:
-    """A connection to the ledger file at `location` that never creates one, as ledger_state opens it: mode=rw,
-    else mode=ro where the file cannot be opened for writing. Raises sqlite3.Error where neither opens."""
+    """Read an existing ledger without creating, migrating or repairing it."""
     uri = f"file:{quote(location.resolve().as_posix(), safe='/:')}"
+    return sqlite3.connect(f"{uri}?mode=ro", uri=True, timeout=30.0)
+
+
+def schema_version(path: str | Path) -> int | None:
+    """Inspect the version before any writable connection or journal PRAGMA."""
+    location = Path(path)
+    if not location.is_file():
+        return None
+    connection = _connect_existing(location)
     try:
-        return sqlite3.connect(f"{uri}?mode=rw", uri=True, timeout=30.0)
-    except sqlite3.OperationalError:
-        return sqlite3.connect(f"{uri}?mode=ro", uri=True, timeout=30.0)
+        if not connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone():
+            return None
+        row = connection.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+        return int(row[0]) if row else None
+    finally:
+        connection.close()
+
+
+def _running_code_identity() -> dict[str, Any]:
+    from .ports import git_state
+    return git_state(Path(__file__).resolve().parents[2])
+
+
+def _migration_holder_busy(record: Mapping[str, Any], campaign: Mapping[str, Any]) -> bool:
+    """Fresh heartbeat OR a living/unknown holder blocks migration, never os.kill on Windows."""
+    if not record.get("pid"):
+        return False
+    from .policy import CampaignPolicy, parse_iso
+    heartbeat = parse_iso(record.get("heartbeat_at"))
+    stale = CampaignPolicy.from_dict(campaign["policy"]).runner_lock_stale_seconds
+    if heartbeat and (datetime.now(timezone.utc) - heartbeat).total_seconds() <= stale:
+        return True
+    if record.get("host") and record["host"] != socket.gethostname():
+        return True  # Cannot establish that a remote holder is dead.
+    try:
+        from msdial_app.process_liveness import process_is_alive
+    except ImportError:
+        return True  # Missing process probe is not proof of absence.
+    return process_is_alive(record["pid"], record.get("process_created_at")) is not False
 
 
 def recorded_authorization(path: str | Path) -> str:
@@ -518,25 +553,32 @@ class Ledger:
     `commit_hook(phase)` is called with "before" just before each COMMIT and with "after" just after it.
     Only the resume tests set it: raising from "before" loses that transaction, as a crash before the
     commit would; raising from "after" stops the runner with it durable.
+
+    Older schemas refuse before any writable open unless migration_action is run/resume.
+    Migration then requires this clean code pin's live approval and no active holder.
     """
 
     def __init__(
-        self, path: str | Path, *, commit_hook: Callable[[str], None] | None = None, durable: bool = True
+        self, path: str | Path, *, commit_hook: Callable[[str], None] | None = None, durable: bool = True,
+        migration_action: str | None = None,
     ) -> None:
         self.path = Path(path)
+        self._migration_action = migration_action
+        version = schema_version(self.path)
+        if version is not None and version != SCHEMA_VERSION:
+            self._require_migration_action(version)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.connection = sqlite3.connect(str(self.path), isolation_level=None, timeout=30.0)
         self.connection.row_factory = sqlite3.Row
-        self.connection.execute("PRAGMA foreign_keys = ON")
-        self.connection.execute("PRAGMA journal_mode = WAL")
-        # FULL: a transition the runner acted on survives a power cut. Only tests pass durable=False, where
-        # a crash is the commit hook raising and no disk is involved.
-        self.connection.execute(f"PRAGMA synchronous = {'FULL' if durable else 'OFF'}")
-        self.connection.execute("PRAGMA busy_timeout = 30000")
         self.commit_hook = commit_hook
         self.commits = 0
         try:
+            self.connection.execute("PRAGMA foreign_keys = ON")
+            self.connection.execute(f"PRAGMA synchronous = {'FULL' if durable else 'OFF'}")
+            self.connection.execute("PRAGMA busy_timeout = 30000")
             self._initialise()
+            # Do not change journal mode until any required migration was authorized and committed.
+            self.connection.execute("PRAGMA journal_mode = WAL")
         except BaseException:
             # A ledger that cannot be opened (a schema this code does not read, a migration that stopped)
             # keeps no handle on its file.
@@ -553,16 +595,40 @@ class Ledger:
         self.close()
 
     def _initialise(self) -> None:
-        self.connection.executescript(SCHEMA)
-        row = self.connection.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+        has_meta = self.connection.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone()
+        row = self.connection.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone() if has_meta else None
         if row is None:
+            self.connection.executescript(SCHEMA)
             self.connection.execute(
                 "INSERT INTO meta(key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),)
             )
         elif int(row["value"]) in self._REBUILT:
+            self._require_migration_action(int(row["value"]))
             self._migrate(int(row["value"]))
         elif int(row["value"]) != SCHEMA_VERSION:
             raise LedgerError(f"Ledger schema {row['value']} is not {SCHEMA_VERSION}.")
+
+    def _require_migration_action(self, version: int) -> None:
+        if version not in self._REBUILT:
+            raise LedgerError(f"Ledger schema {version} is not supported by schema {SCHEMA_VERSION} code.")
+        if self._migration_action not in {"run", "resume"}:
+            raise LedgerError(
+                f"Ledger schema {version} requires an explicitly authorized run/resume migration to {SCHEMA_VERSION}. "
+                "Status/read opens never migrate; use the campaign's pinned runner to inspect it."
+            )
+
+    def _check_migration_authority(self) -> None:
+        campaign = self.campaign()
+        approval = self.approval()
+        if approval.get("revoked_at") or approval.get("manifest_digest") != campaign.get("manifest_digest"):
+            raise LedgerError("Ledger migration requires a live approval for this campaign manifest.")
+        recorded = campaign["pins"].get("gate") or {}
+        current = _running_code_identity()
+        if (not recorded.get("commit") or recorded["commit"] != current.get("commit")
+                or recorded.get("dirty") is not False or current.get("dirty") is not False):
+            raise LedgerError("Ledger migration refused: the approved code pin does not match this clean runner checkout.")
+        if _migration_holder_busy(self.runner(), campaign):
+            raise LedgerError("Ledger migration refused: another runner holds the campaign (fresh heartbeat or live/unknown PID).")
 
     # The tables each schema rebuilt, by the schema a ledger is brought from: 2 widened the CHECK lists of
     # unit and transition (the states gate_held, contract_held), request (the action recheck_held) and runner
@@ -583,6 +649,7 @@ class Ledger:
         its triggers and indexes (the append-only and approval triggers of transition among them), so every
         trigger and index of SCHEMA is made again in the same transaction. The gate verdict's column of
         schema 2 is added in place. A crash leaves the old schema as it was."""
+        self._require_migration_action(version)
         statements = _statements(SCHEMA)
         db = self.connection
         tables = list(dict.fromkeys(table for start, rebuilt in sorted(self._REBUILT.items()) if start >= version
@@ -590,6 +657,15 @@ class Ledger:
         db.execute("PRAGMA foreign_keys = OFF")
         try:
             with self.transaction():
+                # Recheck under BEGIN IMMEDIATE, before any schema write or heartbeat can race the decision.
+                actual = int(db.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0])
+                if actual == SCHEMA_VERSION:
+                    return
+                if actual != version:
+                    raise LedgerError("Ledger schema changed during migration; inspect and retry.")
+                self._check_migration_authority()
+                for statement in statements:
+                    db.execute(statement)
                 for table in tables:
                     created = next(item for item in statements if item.startswith(f"CREATE TABLE IF NOT EXISTS {table}("))
                     columns = ", ".join(row[1] for row in db.execute(f"PRAGMA table_info({table})"))

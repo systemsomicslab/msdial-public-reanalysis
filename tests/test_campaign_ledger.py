@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 TESTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(TESTS))
@@ -18,6 +19,11 @@ import campaign_fakes as fakes  # noqa: E402
 from campaign import ledger  # noqa: E402
 
 NOW = "2026-10-01T00:00:00+00:00"
+
+
+def migrate_approved(test, **kwargs):
+    with patch.object(ledger, '_running_code_identity', return_value=test.world.pins['gate']):
+        return ledger.Ledger(test.old, migration_action='run', **kwargs)
 
 
 class LedgerTests(unittest.TestCase):
@@ -286,7 +292,7 @@ def schema_1() -> str:
 
 
 class MigrationTests(unittest.TestCase):
-    """A ledger of schema 1 is brought to the current schema when it is opened, with every row it holds."""
+    """An explicitly approved schema-1 migration preserves every row."""
 
     def setUp(self) -> None:
         self.directory = tempfile.TemporaryDirectory()
@@ -332,7 +338,7 @@ class MigrationTests(unittest.TestCase):
             connection.close()
 
     def test_a_schema_1_ledger_is_migrated_with_every_row(self) -> None:
-        with ledger.Ledger(self.old) as book:
+        with migrate_approved(self) as book:
             db = book.connection
             self.assertEqual(db.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0],
                              str(ledger.SCHEMA_VERSION))
@@ -377,7 +383,7 @@ class MigrationTests(unittest.TestCase):
                 raise fakes.Crash()
 
         with self.assertRaises(fakes.Crash):
-            ledger.Ledger(self.old, commit_hook=crash)
+            migrate_approved(self, commit_hook=crash)
         connection = sqlite3.connect(str(self.old))
         try:
             self.assertEqual(connection.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0], "1")
@@ -385,7 +391,7 @@ class MigrationTests(unittest.TestCase):
             self.assertEqual(connection.execute("SELECT name FROM sqlite_master WHERE name LIKE '%_2'").fetchall(), [])
         finally:
             connection.close()
-        with ledger.Ledger(self.old) as book:
+        with migrate_approved(self) as book:
             self.assertEqual([book.unit(key)["state"] for key in ("u1", "u2")], [row["state"] for row in self.world_units()])
 
     def world_units(self) -> list[sqlite3.Row]:
@@ -394,7 +400,7 @@ class MigrationTests(unittest.TestCase):
 
 
 class SchemaTwoMigrationTests(unittest.TestCase):
-    """A ledger of schema 2, such as pilot-20261003's, is brought to schema 3 when it is opened: threshold_step
+    """A schema-2 ledger migrates only on approved execution: threshold_step
     takes the finer step, and the step rule's columns are added, NULL for the units it already holds."""
 
     def setUp(self) -> None:
@@ -432,7 +438,7 @@ class SchemaTwoMigrationTests(unittest.TestCase):
             connection.close()
 
     def test_a_schema_2_ledger_is_migrated_with_every_row(self) -> None:
-        with ledger.Ledger(self.old) as book:
+        with migrate_approved(self) as book:
             db = book.connection
             self.assertEqual(db.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0],
                              str(ledger.SCHEMA_VERSION))
@@ -451,7 +457,7 @@ class SchemaTwoMigrationTests(unittest.TestCase):
 
 
 class SchemaThreeMigrationTests(unittest.TestCase):
-    """A ledger of schema 3 is brought to schema 4 when it is opened: unit and transition take disposition_held."""
+    """An approved schema-3 migration adds disposition_held and preserves rows."""
 
     def setUp(self) -> None:
         self.directory = tempfile.TemporaryDirectory()
@@ -489,7 +495,7 @@ class SchemaThreeMigrationTests(unittest.TestCase):
             connection.close()
 
     def test_a_schema_3_ledger_is_migrated_with_every_row(self) -> None:
-        with ledger.Ledger(self.old) as book:
+        with migrate_approved(self) as book:
             db = book.connection
             self.assertEqual(db.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0],
                              str(ledger.SCHEMA_VERSION))
@@ -507,7 +513,7 @@ class SchemaThreeMigrationTests(unittest.TestCase):
 
 
 class SchemaFourMigrationTests(unittest.TestCase):
-    """A ledger of schema 4 is brought to schema 5 when it is opened: unit and transition take invalidated_after_done
+    """A schema-4 ledger migrates on approved execution: unit and transition take invalidated_after_done
     (WS0 decision B, 2026-11-17), and every row is kept."""
 
     def setUp(self) -> None:
@@ -545,7 +551,7 @@ class SchemaFourMigrationTests(unittest.TestCase):
             connection.close()
 
     def test_a_schema_4_ledger_is_migrated_with_every_row(self) -> None:
-        with ledger.Ledger(self.old) as book:
+        with migrate_approved(self) as book:
             db = book.connection
             self.assertEqual(db.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0],
                              str(ledger.SCHEMA_VERSION))
@@ -565,7 +571,7 @@ class SchemaFourMigrationTests(unittest.TestCase):
 
 
 class SchemaFiveMigrationTests(unittest.TestCase):
-    """A ledger of schema 5 is brought to schema 6 when it is opened: unit and transition take kept (a download-only unit,
+    """A schema-5 ledger migrates on approved execution: unit and transition take kept (a download-only unit,
     2026-11-20), and every row is kept; a new ledger takes kept at once."""
 
     def setUp(self) -> None:
@@ -602,7 +608,7 @@ class SchemaFiveMigrationTests(unittest.TestCase):
             connection.close()
 
     def test_a_schema_5_ledger_is_migrated_and_takes_kept(self) -> None:
-        with ledger.Ledger(self.old) as book:
+        with migrate_approved(self) as book:
             db = book.connection
             self.assertEqual(db.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0], "7")
             for table, (columns, rows) in self.rows.items():

@@ -24,10 +24,30 @@ Console. Existing backend timeout/cancellation rules still apply.
 ## Deployment
 
 This change needs a new approved pin, **not** an in-place update of an active campaign.
-Ledger schema **7** adds `resource` to its pause constraint. Opening a schema 1-6
-ledger with the new runner migrates it transactionally, preserving rows, triggers
-and foreign keys. Old runners must not open the resulting schema-7 ledger.
-Do not repin or migrate a running campaign without its operator's deployment review.
+Ledger schema **7** adds `resource` to its pause constraint. **Opening an older
+ledger does not upgrade it.** Status, export, verify-env and ordinary `Ledger(path)`
+refuse with a clear explanation before any writable connection or journal change.
+Use that campaign's pinned runner to inspect an older ledger. Current-schema
+ledgers are unchanged by this compatibility gate.
+
+SQLite read-only connections may create empty `-wal` and coordination `-shm`
+sidecars for an existing WAL-mode file. They do not write WAL frames or checkpoint
+the database to clean these up. This is not a promise of zero filesystem activity:
+ledger schema/content, database bytes and pre-existing WAL data remain unchanged.
+
+Only `run` or `resume` explicitly requests a migration. The migration verifies,
+under `BEGIN IMMEDIATE`, that the unrevoked approval matches the campaign manifest,
+and that its gate/code commit equals this actual clean checkout. Dirty code or a
+different approved pin refuses; `--allow-dirty` cannot bypass the migration gate.
+It also refuses a holder with **either** a fresh heartbeat **or** a live/unknown
+PID (including stale-heartbeat live processes). An unverifiable remote holder
+refuses. No force option or approval/pin rewrite is provided.
+
+Authorized migration preserves rows, triggers and foreign keys transactionally.
+Old runners must not open the resulting schema-7 ledger. This PR does not provide
+a way to replace an existing campaign's immutable approval: old pinned campaigns
+remain on schema 6 until a separately reviewed deployment/approval arrangement
+exists. Newly approved campaigns start directly at schema 7.
 
 The resource tests use fake clocks, synthetic ledgers and injected memory probes; they neither
 stop processes nor start Console or download raw data.

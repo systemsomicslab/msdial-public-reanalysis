@@ -804,6 +804,16 @@ def _release_stale_catalog_lock(book: Any) -> tuple[int | None, str]:
     return None, f"The Catalog's campaign lock is left as it is: {status.get('message')}"
 
 
+def _migrate_execution_ledger(args: argparse.Namespace, action: str) -> None:
+    """Only run/resume may request migration; Ledger rechecks approval, code and holder under its write lock."""
+    from campaign import ledger
+    path = _approved_ledger(args)
+    version = ledger.schema_version(path)
+    if version is not None and version != ledger.SCHEMA_VERSION:
+        with ledger.Ledger(path, migration_action=action):
+            pass
+
+
 def _no_work_left(args: argparse.Namespace) -> int | None:
     """EXIT_OK when the campaign has no work left (machine.remaining_work), read from its ledger before anything is
     locked or started, else None. If so, say so, with how to disable or delete the task, and record it once.
@@ -849,6 +859,7 @@ def command_run(args: argparse.Namespace) -> int:
             f"Resource pause during ledger read ({type(error).__name__}); retry in {delay} seconds.",
             file=sys.stderr))
 
+    resource_read(lambda: _migrate_execution_ledger(args, "run"))
     finished = resource_read(lambda: _no_work_left(args))
     if finished is not None:
         return finished
@@ -972,6 +983,7 @@ def command_pause(args: argparse.Namespace) -> int:
 def command_resume(args: argparse.Namespace) -> int:
     from campaign import ledger
 
+    _migrate_execution_ledger(args, "resume")
     with _open(args) as book:
         resumed = book.resume(_now(), kinds=["operator", "contract", "disk", *ledger.FAULT_PAUSES],
                               detail={"by": "operator", "reason": args.reason})
@@ -1364,6 +1376,7 @@ def parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    from campaign.ledger import LedgerError
     args = parser().parse_args(argv)
     _import_roots(args.interactive_root, args.catalog_root)
     if getattr(args, "log_file", None):
@@ -1382,7 +1395,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with bounded_to(args.workspace_root):
             return int(args.handler(args))
-    except Unapproved as error:
+    except (Unapproved, LedgerError) as error:
         # A missing approval is a refusal (exit 2), whichever command met it; nothing was created or written.
         print(str(error), file=sys.stderr)
         return EXIT_REFUSED
