@@ -190,6 +190,7 @@ checkout, the Console, the extractor, a library or the backend, one started for 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import signal
@@ -361,6 +362,39 @@ def _approved_ledger(args: argparse.Namespace) -> Path:
 
 # ---- plan -----------------------------------------------------------------------------------------------
 
+def command_plan_schema4(args: argparse.Namespace) -> int:
+    """Build a read-only review bundle, deliberately not an executable campaign."""
+    import re
+    from contextlib import closing
+
+    from campaign import ports, schema4
+
+    pin = ports.git_state(Path(args.interactive_root))
+    catalog_pin = ports.git_state(Path(args.catalog_root))
+    catalog_pin["class_code_sha256"] = {
+        name: hashlib.sha256((Path(args.catalog_root) / "src" / "msdial_repository_catalog" / name).read_bytes()).hexdigest()
+        for name in ("class_selection.py", "class_proposal.py")
+    }
+    init = Path(args.interactive_root) / "msdial_app" / "__init__.py"
+    try:
+        match = re.search(r'__version__\s*=\s*["\']([^"\']+)', init.read_text(encoding="utf-8-sig"))
+        if not match:
+            raise ValueError("Cannot read Interactive version from the chosen checkout")
+        pin["version"] = match[1]
+        with closing(schema4.Reader(Path(args.catalog))) as reader:
+            result = schema4.write_review(reader, Path(args.out), purpose=args.purpose,
+                                          interactive_pin=pin, catalog_pin=catalog_pin, ledgers=[Path(p) for p in args.ledger])
+            if args.inventory_out:
+                schema4.write_inventory(result, Path(args.inventory_out),
+                                        aif_manifest=Path(args.aif_manifest) if args.aif_manifest else None)
+    except (OSError, ValueError, KeyError) as error:
+        print(str(error), file=sys.stderr)
+        return EXIT_REFUSED
+    print(json.dumps(result["totals"], indent=2))
+    print("Dry-run review only: no campaign approval, ledger, download or Console run.")
+    return EXIT_OK
+
+
 def command_plan(args: argparse.Namespace) -> int:
     from campaign import ledger, plan, policy, ports
 
@@ -422,6 +456,10 @@ def command_plan(args: argparse.Namespace) -> int:
         return EXIT_REFUSED
     catalog = ports.read_only_catalog(catalog_path)
     try:
+        version = catalog.connection.execute("SELECT version FROM schema_info LIMIT 1").fetchone()
+        if version and version[0] == 4:
+            raise plan.PlanError("Use plan-schema4 --out <NEW review directory> for schema 4; "
+                                 "legacy frozen columns must not select this campaign. No campaign was created.")
         manifest = plan.build_manifest(
             catalog, pool=args.pool, campaign_id=args.campaign, analysis_purpose=args.purpose,
             workspace_root=Path(args.workspace_root), raw_retention_policy=args.retention, pins=pins,
@@ -1237,6 +1275,15 @@ def parser() -> argparse.ArgumentParser:
     top.add_argument("--interactive-root", type=Path, default=DEFAULT_INTERACTIVE_ROOT)
     top.add_argument("--catalog-root", type=Path, default=DEFAULT_CATALOG_ROOT)
     commands = top.add_subparsers(dest="command", required=True)
+
+    review = commands.add_parser("plan-schema4", help="schema-4 dry-run review only; never approves or starts a campaign")
+    review.add_argument("--catalog", required=True, help="reviewed schema-4 snapshot, opened read-only")
+    review.add_argument("--purpose", required=True)
+    review.add_argument("--out", required=True, help="NEW directory, outside _campaigns and Catalog storage")
+    review.add_argument("--ledger", action="append", default=[], help="earlier ledger, read mode=ro (repeatable)")
+    review.add_argument("--inventory-out", help="also write a separate NEW inventory directory")
+    review.add_argument("--aif-manifest", help="read-only earlier manifest for download-only AIF hour estimates")
+    review.set_defaults(handler=command_plan_schema4)
 
     plan = commands.add_parser("plan", help="build the campaign manifest, read-only on the Catalog")
     plan.add_argument("--campaign", required=True)

@@ -3,6 +3,10 @@
 Campaign resource exhaustion and the configurable 40-GiB Windows commit-capacity
 floor are documented in [Campaign resource pause](docs/campaign-resource-pause.md).
 
+For read-only schema-4 next-campaign planning and inventory, see
+[Schema-4 campaign review](docs/campaign-schema4-review.md). Review bundles cannot
+be approved or executed and never update a running campaign.
+
 This local workspace connects Claude Code to two independently testable MCP
 servers:
 

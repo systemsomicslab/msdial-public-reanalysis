@@ -2153,6 +2153,8 @@ def build_manifest(
     Interactive, or DETECT to read it; `library_paths` locates the pinned libraries, for annotation_record to read a
     parameter template the profile names as one, and goes into no manifest.
     """
+    if catalog.connection.execute("SELECT name FROM sqlite_master WHERE name='unit_projection'").fetchone():
+        raise PlanError("Schema-4 selection requires plan-schema4, never legacy _POOL_WHERE.")
     policy_overrides = sorted({str(item) for item in policy_overrides})
     if (unit_ids is None) == (pool is None or pool == PILOT):
         raise PlanError("Plan one pool, or a pilot of named units (--units), not both and not neither.")
@@ -2821,6 +2823,8 @@ def automatic_rt_statement_missing_problems(manifest: Mapping[str, Any]) -> list
 
 def approval_problems(manifest: Mapping[str, Any], covers: Iterable[str]) -> list[str]:
     """Why a manifest cannot be approved as it stands, or nothing."""
+    if manifest.get("dry_run") is True or manifest.get("schema") == "msdial-campaign-schema4-review.v1":
+        return ["A schema-4 review bundle is not an executable campaign and cannot be approved."]
     problems = []
     libraries = manifest.get("pins", {}).get("libraries") or []
     if not libraries:

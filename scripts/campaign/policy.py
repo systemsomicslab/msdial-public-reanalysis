@@ -762,6 +762,7 @@ NOT_RETRYABLE_REFUSALS = frozenset({
     "cross_unit_duplicate_inputs", "cross_unit_inputs_indistinguishable_chromatography",
     "cross_unit_polarity_contradiction", "cross_unit_inputs_contained",
     "curated_selection_not_approved", "curated_selection_member_unresolved", "curated_selection_mixed_polarity",
+    "curated_selection_polarity_split_invalid",
     "curated_selection_class_contrast_lost", "curated_selection_invalid", "curated_selection_not_ready",
     "curated_selection_handoff_mismatch", "curated_selection_record_mismatch", "curated_selection_child_unknown",
     "curated_selection_empty", "curated_selection_selection_mismatch",
