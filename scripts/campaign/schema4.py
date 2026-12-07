@@ -16,7 +16,7 @@ import sqlite3
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -511,7 +511,7 @@ def review_plan(reader: Reader, *, purpose: str, interactive_pin: Mapping[str, A
     known_units = {r[0] for r in reader.connection.execute("SELECT unit_id FROM analysis_unit")}
     unresolved = sorted({r["legacy_unit_id"] for r in observed if r["canonical_unit_id"] not in known_units})
     return {"schema": REVIEW_SCHEMA, "dry_run": True, "execution_allowed": False, "approval": None,
-            "created_at": datetime.now(UTC).isoformat(), "analysis_purpose": purpose,
+            "created_at": datetime.now(timezone.utc).isoformat(), "analysis_purpose": purpose,  # noqa: UP017 - Python 3.10
             "catalog_database": str(reader.path), "catalog_schema": 4,
             "catalog_projection_manifest_sha256": digest(identities),
             "pins": {"interactive": dict(interactive_pin), "catalog": dict(catalog_pin or {})},
