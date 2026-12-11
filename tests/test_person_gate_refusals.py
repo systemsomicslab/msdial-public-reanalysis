@@ -7,10 +7,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from pathlib import Path
 
 import test_verify_inputs_and_acquisition as acq
-
 
 RULE = "header_unknown_decided_by_person_2026_12_11"
 REQUEST = "person_decided_acquisition_request"
