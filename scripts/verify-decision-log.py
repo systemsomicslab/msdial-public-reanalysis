@@ -212,6 +212,13 @@ def check_review_log(report: Report, accession: Accession, ledger: list[dict[str
         if kind == "revision":
             _check_cause(report, accession, where, index, entry, by_seq, ledger)
     _check_dropped_flags(report, accession, where, by_seq)
+    from campaign.person_acquisition import DECISIONS_FIELD, resolve_triage_request
+    for digest, (path, payload) in accession.payloads.items():
+        if isinstance(payload, dict) and DECISIONS_FIELD in payload:
+            try:
+                resolve_triage_request(payload, digest, accession.folder)
+            except (ValueError, OSError, KeyError, StopIteration) as error:
+                report.add("error", "L-ACQUISITION", where, f"{path.name}: {error}")
 
 
 def _unit_of(accession: Accession, decision_id: Any) -> str | None:

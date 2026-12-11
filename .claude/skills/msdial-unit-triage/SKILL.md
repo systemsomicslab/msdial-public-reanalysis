@@ -13,7 +13,15 @@ allowed-tools:
 
 # MS-DIAL unit triage
 
-Skill version: **1.3.0**.
+Skill version: **1.4.0**.
+
+For a read-Unknown header with confirmed MS2, never silently infer its execution type. Follow
+[person-decided acquisition](../../../docs/person-decided-acquisition.md): raise `acquisition_unresolved`
+with an exact per-relative-input DDA/SWATH/AIF proposal in the post-preflight spec. Show that question
+and the file list to the person. Only their subsequent conversation answer, recorded by the existing
+answer command and cited by the revision, can support a ready triage. Development approval is not that
+answer. Retain the flag and the exact review-log entry reference in the revised spec; never fabricate
+`--by`, an answer, or a blanket override. Typed headers and MS1-only files cannot use this exception.
 
 ## Why this exists
 

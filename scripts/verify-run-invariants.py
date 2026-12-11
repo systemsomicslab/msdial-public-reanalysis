@@ -5615,6 +5615,7 @@ def _polarity_basis(provenance: dict, records: dict[str, dict], csv_rows: list[d
 
 
 ACQ1_SOURCES = {
+    "person_answer": "from a named person's acquisition answer",
     "header": "from headers", "declaration": "from the repository declaration",
     "folded_ms1_only": "MS1-only folded into DDA", "unresolved": "with no Console type resolved",
     "unsettled": "DIA with its scheme unsettled", "other": "from another source", "no_record": "with no header record",
@@ -5936,6 +5937,35 @@ def _declared_dia_family(dispositions: list[dict]) -> "tuple[str, str] | None":
     return None
 
 
+def _person_acquisition_mapping(record: dict, value: str, dispositions: list[dict], input_key: str) -> str:
+    """A frozen decision sanctions only this read Unknown header, input and Console type."""
+    from campaign.person_acquisition import BASIS, RULE, REQUEST_FIELD, RESULT_FIELD, validate_request
+    if (record.get("console_acquisition_basis") != BASIS or record.get("acquisition_mode") != "Unknown"
+            or _record_header_console(record) is not None or record.get("has_ms2") is not True
+            or record.get("outcome", "ok") not in ("ok", "reused")):
+        raise ValueError("person decision requires a read Unknown header with MS2, never a typed header")
+    for disposition in dispositions:
+        result = disposition.get(RESULT_FIELD)
+        if not isinstance(result, dict) or result.get("rule") != RULE:
+            continue
+        request = disposition.get(REQUEST_FIELD)
+        decisions = validate_request(request)
+        decision = decisions.get(input_key.casefold())
+        if decision is None:
+            continue
+        if result.get("key_basis") != request["key_basis"] or result.get("by_input", {}).get(input_key.casefold()) != decision:
+            raise ValueError("binding disposition does not record the exact per-input person decision")
+        if decision["acquisition_type"] != value or record.get("console_acquisition_type") != value:
+            raise ValueError("person-decided type differs from this CSV row or per-file record")
+        if record.get("person_acquisition_decision") != {"rule": RULE, "input_key": input_key.casefold(), **decision}:
+            raise ValueError("per-file person decision differs from the binding disposition")
+        answer = decision["person_answer"]
+        entry = answer["entry"]
+        return (f"{RULE}; person_answer seq {answer['seq']} ({answer['entry_sha256']}), "
+                f"by {entry['by']}: {entry['answer']}")
+    raise ValueError("no binding disposition records this exact input and person-decided type")
+
+
 def check_acquisition_type_is_the_headers(
     report: Report, provenance: dict | None, reason: str, csv_rows: list[dict] | None, csv_reason: str,
     run_manifest: "dict | None" = None,
@@ -5990,6 +6020,12 @@ def check_acquisition_type_is_the_headers(
     (ms1_only_in_declared_dia_unit); only a disposition written before 0.5.29 holds one. A row a binding
     campaign disposition gave no Console type stays a FAIL: a unit whose acquisition is still unknown does
     not run (user decision, 2026-09-30).
+
+    READ-UNKNOWN PERSON DECISION (2026-12-11). The default Unknown exclusion remains. A named person's
+    answer through revised triage may decide one read-Unknown, MS2-bearing input as DDA, SWATH or AIF.
+    Its per-file record and binding disposition must name the exact relative input, type and answer
+    under header_unknown_decided_by_person_2026_12_11. That row is WARN, never PASS. Typed headers,
+    missing MS2, mismatched types and missing evidence FAIL; multi-energy AIF checks still apply.
 
     The header comparison is not required without a preflight: a unit whose acquisition mode was known
     from the repository never needed a header read (PRE-1). Nor is it made for a GC-MS unit, outside
@@ -6093,6 +6129,22 @@ def check_acquisition_type_is_the_headers(
             console = record.get("console_acquisition_type")
             decided = str(record.get("console_acquisition_basis") or "")
             header_console = _record_header_console(record)
+            person_warning = ""
+            if (method == "Unknown" and header_console is None and dispositions
+                    and record.get("outcome", "ok") in ("ok", "reused") and decided != "person_answer"):
+                failures.append(f"{name}: a read Unknown header has no binding person_answer acquisition decision")
+                continue
+            if decided == "person_answer":
+                try:
+                    extracted_method = _extractor_method(header)
+                    if extracted_method and extracted_method != "Unknown":
+                        raise ValueError(f"extractor header gives {extracted_method}, not Unknown")
+                    person_warning = _person_acquisition_mapping(
+                        record, value, dispositions,
+                        _aif_input_key(str(record.get("file") or "") or path, input_directory) or "")
+                except (ValueError, KeyError, TypeError) as error:
+                    failures.append(f"{name}: person acquisition decision refused: {error}")
+                    continue
             if console is not None and console not in CONSOLE_ACQUISITION_TYPES:
                 failures.append(f"{name}: its record's console_acquisition_type {console!r} is no Console type, so "
                                 "its header verdict was never resolved to DDA, SWATH or AIF")
@@ -6116,7 +6168,13 @@ def check_acquisition_type_is_the_headers(
                     # The key aif_collision_energies_by_input names this input by, as Interactive keys it: the
                     # record's file relative to the data root (AIF_CE_BY_INPUT_KEY), never its basename.
                     input_key = _aif_input_key(str(record.get("file") or "") or path, input_directory)
-                    multi_rows.append((name, energies, basis_text, input_key or name))
+                    processing_basis = (record.get("console_processing_basis")
+                                        if person_warning else basis_text)
+                    multi_rows.append((name, energies, processing_basis or basis_text, input_key or name))
+            if person_warning:
+                sources["person_answer"] += 1
+                warnings.append(f"{name}: Unknown header runs as {value} under {person_warning}")
+                continue
             if mapped:
                 sanctioned += 1
                 sources["sanctioned"] += 1

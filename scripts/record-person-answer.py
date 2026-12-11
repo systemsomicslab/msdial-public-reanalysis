@@ -60,6 +60,9 @@ def questions(payload: dict[str, Any]) -> dict[str, str]:
     for question in payload.get("needs_person") or []:
         if isinstance(question, dict) and question.get("code"):
             out[str(question["code"])] = str(question.get("question") or "a question for a person")
+            proposals = question.get("person_decided_acquisition_by_input")
+            if isinstance(proposals, dict):
+                out[str(question["code"])] += "\nExact per-input proposal:\n" + json.dumps(proposals, indent=2, ensure_ascii=False)
     low = [str(item.get("member_path") or item.get("raw_file")) for item in
            [*(payload.get("rows") or []), *(payload.get("added_members") or [])]
            if isinstance(item, dict) and item.get("basis") == "inferred" and item.get("confidence") == "low"]

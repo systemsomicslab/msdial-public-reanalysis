@@ -127,7 +127,7 @@ SPEC_SERVER_PATH = "scripts/triage-spec-server.py"
 SPEC_SERVER = "msdial-triage-spec"
 # The code a session's spec check and expansion run, at HEAD, written to <session>\code\ (the expander and the digest
 # script read the validator and the schemas beside them).
-CODE_FILES = (EXPANDER_PATH, DIGEST_PATH, SPEC_SERVER_PATH, "scripts/validate-triage.py", "schemas/msdial-unit-triage.v1.json",
+CODE_FILES = (EXPANDER_PATH, DIGEST_PATH, SPEC_SERVER_PATH, "scripts/validate-triage.py", "scripts/campaign/person_acquisition.py", "schemas/msdial-unit-triage.v1.json",
               PAYLOAD_SCHEMA_PATH, SCHEMA_PATH)
 SPEC_KEY = "<spec>"
 DIGEST_INPUT = "inputs/digest.md"

@@ -149,6 +149,7 @@ MIN_DUPLICATE_BYTES = 1024  # AppleDouble stubs and empty files share CRCs witho
 
 # Flags that keep a unit from being ready until a person has answered them.
 BLOCKING_FLAGS = {
+    "acquisition_unresolved",
     "shared_content",
     "folder_header_disagreement",
     "polarity_switching",
@@ -2345,6 +2346,13 @@ def validate(
         catalog = {u: cu for u, cu in catalog.items() if u in triages or (cu.accession is not None and cu.accession == report.accession)}
 
     for unit, triage in triages.items():
+        from campaign.person_acquisition import DECISIONS_FIELD, resolve_triage_request, validate_questions
+        try:
+            validate_questions(triage)
+            if DECISIONS_FIELD in triage:
+                resolve_triage_request(triage, report.payloads[unit]["decision_id"], triage_dir)
+        except (ValueError, OSError, KeyError, StopIteration) as error:
+            report.add("error", "T-ACQUISITION", unit, f"Person acquisition evidence does not bind: {error}")
         _check_unit(report, unit, triage, triages, catalog, by_key if listed else None, resolver, answered[unit])
 
     _check_cross_unit(report, triages, listed, resolver, answered)

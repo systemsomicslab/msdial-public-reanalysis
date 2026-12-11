@@ -53,7 +53,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-EXPANDER_VERSION = "1.1.0"
+EXPANDER_VERSION = "1.2.0"
 SPEC_SCHEMA_ID = "msdial-unit-triage-spec.v1"
 PAYLOAD_SCHEMA_ID = "msdial-unit-triage.v2"
 SKILL_NAME = "msdial-unit-triage"
@@ -1027,6 +1027,8 @@ class Expander:
         questions = []
         for question in entry.get("needs_person") or []:
             out = {"code": question["code"], "question": question["question"]}
+            if "person_decided_acquisition_by_input" in question:
+                out["person_decided_acquisition_by_input"] = question["person_decided_acquisition_by_input"]
             out.update(refs(question.get("groups"), f"question {question['code']}"))
             questions.append(out)
 
@@ -1065,6 +1067,8 @@ class Expander:
         })
         if children:
             document["children"] = children
+        if "person_decided_acquisition_by_input" in entry:
+            document["person_decided_acquisition_by_input"] = entry["person_decided_acquisition_by_input"]
         document.update({"shared_with": shared, "needs_person": questions, "flags": flags,
                          "evidence_sources": [{"source": e["source"], "detail": e["detail"]} for e in
                                               [*(self.spec.get("evidence_sources") or []), *(entry.get("evidence_sources") or [])]]})

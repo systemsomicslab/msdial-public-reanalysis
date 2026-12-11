@@ -276,6 +276,10 @@
      }
     },
     "flags": {"type": "array", "items": {"$ref": "#/$defs/flag"}},
+    "person_decided_acquisition_by_input": {
+     "type": "object", "minProperties": 1,
+     "additionalProperties": {"$ref": "#/$defs/person_acquisition_decision"}
+    },
     "needs_person": {
      "type": "array",
      "items": {
@@ -285,6 +289,10 @@
       "properties": {
        "code": {"$ref": "#/$defs/question_code"},
        "question": {"type": "string", "minLength": 1},
+       "person_decided_acquisition_by_input": {
+        "type": "object", "minProperties": 1,
+        "additionalProperties": {"$ref": "#/$defs/person_acquisition_proposal"}
+       },
        "groups": {"$ref": "#/$defs/group_refs"}
       }
      }
@@ -315,11 +323,35 @@
    "required": ["source", "detail"],
    "properties": {"source": {"$ref": "#/$defs/evidence_source"}, "detail": {"type": "string", "minLength": 1}}
   },
+  "person_acquisition_proposal": {
+   "type": "object", "additionalProperties": false,
+   "required": ["member_path", "acquisition_type"],
+   "properties": {
+    "member_path": {"type": "string", "minLength": 1},
+    "acquisition_type": {"enum": ["DDA", "SWATH", "AIF"]}
+   }
+  },
+  "person_acquisition_decision": {
+   "type": "object", "additionalProperties": false,
+   "required": ["member_path", "acquisition_type", "person_answer"],
+   "properties": {
+    "member_path": {"type": "string", "minLength": 1},
+    "acquisition_type": {"enum": ["DDA", "SWATH", "AIF"]},
+    "person_answer": {
+     "type": "object", "additionalProperties": false,
+     "required": ["seq", "entry_sha256"],
+     "properties": {
+      "seq": {"type": "integer", "minimum": 1},
+      "entry_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+     }
+    }
+   }
+  },
   "question_code": {
-   "enum": ["scope_ms1_only", "shared_content", "no_signal", "folder_header_disagreement", "mixed_acquisition", "polarity_switching", "declared_technical_disputed", "name_token_disputed", "format_choice", "other"]
+   "enum": ["acquisition_unresolved", "scope_ms1_only", "shared_content", "no_signal", "folder_header_disagreement", "mixed_acquisition", "polarity_switching", "declared_technical_disputed", "name_token_disputed", "format_choice", "other"]
   },
   "flag_code": {
-   "enum": ["mixed_acquisition", "ms1_only", "polarity_switching", "folder_header_disagreement", "shared_content", "undocumented_method", "targeted_dda", "duplicate_copies_excluded", "segmented_acquisition", "declared_technical_disputed", "name_token_disputed", "catalog_defect", "target_omics_doubt", "ms1_only_excluded", "ms1_only_suspected", "other"]
+   "enum": ["acquisition_unresolved", "mixed_acquisition", "ms1_only", "polarity_switching", "folder_header_disagreement", "shared_content", "undocumented_method", "targeted_dda", "duplicate_copies_excluded", "segmented_acquisition", "declared_technical_disputed", "name_token_disputed", "catalog_defect", "target_omics_doubt", "ms1_only_excluded", "ms1_only_suspected", "other"]
   },
   "confidence": {"enum": ["high", "medium", "low"]},
   "rationale": {"type": "string", "minLength": 1}

@@ -271,6 +271,12 @@ about the current payload, after that person has answered in the conversation. A
 or low-confidence file was answered then passes. A `needs_person` unit stays `needs_person`: the answer is the
 cause of a revision (section 2.4) that makes it ready.
 
+**Read-Unknown acquisition (B2, 2026-12-11).** The default remains exclusion as
+`acquisition_unresolved`. A per-file exception follows the same question, person-answer, revision and
+manifest-approval path, never a declaration or agent inference. See
+[the exact contract and gate checks](person-decided-acquisition.md). `T-ACQUISITION` and
+`L-ACQUISITION` reject unbound evidence; ACQ-1 reports accepted exceptions as WARN, never PASS.
+
 ### 2.3 Envelope: `msdial-llm-decision-record.v1` (`schemas/msdial-llm-decision-record.v1.json`)
 
 The model writes only the spec, and code expands it into the payloads. The envelope is written by the wrapper that

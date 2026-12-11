@@ -1,0 +1,82 @@
+# A person's decision for a read-Unknown acquisition
+
+Rule B2 remains header first. A successfully read Unknown header stays excluded without this
+per-file decision. This is not permission to replace DDA/DIA/AIF/SWATH headers, guess missing MS2,
+or apply a study-wide override. No campaign is started or repinned by this feature.
+
+## Question and answer
+
+In the unit's **post_preflight** spec, keep a proposed file provisionally (status `needs_person`)
+with its proposed type, retain the blocking flag `acquisition_unresolved`, and raise this question:
+
+```json
+{
+  "code": "acquisition_unresolved",
+  "question": "These read-Unknown inputs have MS2. Should the listed Console types be used?",
+  "person_decided_acquisition_by_input": {
+    "arm/sample.mzML": {"member_path": "arm/sample.mzML", "acquisition_type": "DDA"}
+  }
+}
+```
+
+The map key is the path **relative to the run manifest's input_directory**, compared without case,
+not a basename and not an absolute path. `member_path` is the kept archive member. DDA, SWATH and AIF
+are the only Console types; bare DIA is not one. Different folders with the same basename stay distinct.
+
+Show the actual question and full per-file list to the author. `record-person-answer.py` previews that
+structured proposal as well as its text. Only after the person answers in the conversation may the
+existing command record `--by` and their verbatim answer against that question's decision ID. Approval
+to develop this feature or a retention policy is not a person answer. Never supply an agent's answer
+or use a synthetic fixture as runtime approval.
+
+## Revision and approved plan
+
+Revise through the normal wrapper, citing that `person_answer` as the revision cause. The ready spec's
+unit entry adds the following map, clears `needs_person`, and **retains the blocking flag** as evidence:
+
+```json
+{
+  "person_decided_acquisition_by_input": {
+    "arm/sample.mzML": {
+      "member_path": "arm/sample.mzML",
+      "acquisition_type": "DDA",
+      "person_answer": {"seq": 7, "entry_sha256": "<SHA-256 of the exact review-log line, excluding newline>"}
+    }
+  }
+}
+```
+
+The expander copies both fields deterministically into v2 payloads. Validators require the actual
+hash-chained log, the ancestral question proposing that exact file and type, and a subsequent revision
+caused by the cited answer. Changing a file, type, answer, question or payload requires new matching
+evidence. Existing independent Class and manifest approvals still apply.
+
+Planning freezes the resolved `person_decided_acquisition_request` inside `curated_selection`, including
+the current triage hash, stable log prefix through its revision, question decision ID, full answer
+entry, seq, hash, `by` and answer text. Later unrelated log appends do not change this request.
+Logical children receive only decisions for their kept members, with the same original evidence.
+Interactive recomputes it from the original decision-record directory and compares it to the approved
+plan; there is no new free-standing execution override or MCP argument.
+
+## Disposition and gate
+
+Rule: `header_unknown_decided_by_person_2026_12_11`. Basis: `person_answer`.
+
+Interactive refuses an unapproved/unsupported/missing answer, input outside the unit, unreadable or
+already typed header, or MS2 not confirmed. Under the binding disposition, each accepted input records
+the exact decision; the per-file record and `analysis_files.csv.acquisition_type` carry the decided
+Console type. Original header fields remain unchanged. Refusals include a per-input reason.
+
+An explicit person-decided AIF stays AIF rather than being rewritten as SWATH by the default
+single-CE AIF-header rule. Existing multi-energy AIF checks still require recorded energies and a
+capable Console. `console_processing_basis` records that processing policy separately from the
+person's acquisition basis. No Console build or pin changes are made here.
+
+ACQ-1 accepts the exception only if the read-Unknown, MS2-bearing per-file record and exact input/type
+match the binding disposition's request and applied result, including the same person-answer evidence.
+It is **WARN, never PASS**, naming the rule and answer. Typed headers (even the same type), a different
+type, missing binding decision, or missing MS2 FAIL. An independently retained typed extractor header
+also refuses the exception. Default B2 and typed-header comparisons otherwise remain unchanged.
+
+Schema, implementation and synthetic tests are released as code. Actual person answers, local input
+paths, retained repository metadata and scratch evidence are not public PR content.
