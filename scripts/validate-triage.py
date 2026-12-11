@@ -134,8 +134,9 @@ SPEC_SCHEMA_ID = "msdial-unit-triage-spec.v1"
 EXPANDER_PATH = "scripts/expand-triage-spec.py"
 DIGEST_SCRIPT_PATH = "scripts/triage-digest.py"
 # What the expander and the digest script read beside themselves, at their commit (T-SPEC, T-DIGEST).
-SPEC_CODE_TREE = ("scripts/validate-triage.py", "schemas/msdial-unit-triage.v1.json", "schemas/msdial-unit-triage.v2.json",
-                  "schemas/msdial-unit-triage-spec.v1.json")
+LEGACY_SPEC_CODE_TREE = ("scripts/validate-triage.py", "schemas/msdial-unit-triage.v1.json", "schemas/msdial-unit-triage.v2.json",
+                         "schemas/msdial-unit-triage-spec.v1.json")
+SPEC_CODE_TREE = (*LEGACY_SPEC_CODE_TREE, "scripts/campaign/person_acquisition.py")
 SKILL_NAME = "msdial-unit-triage"
 REVIEW_LOG = "review-log.jsonl"
 RELEASE_INDEX = "release-index.json"
@@ -1771,11 +1772,11 @@ def load_code_module(provenance: Provenance, code_file: dict[str, Any]) -> tuple
         return None, (f"{path} at {str(commit)[:12]} hashes to {sha256_bytes(main)}; the record names "
                       f"{expected_sha256}"), "error"
     named = code_file.get("tree")
-    if not isinstance(named, dict) or set(named) != set(SPEC_CODE_TREE):
+    if not isinstance(named, dict) or set(named) not in (set(SPEC_CODE_TREE), set(LEGACY_SPEC_CODE_TREE)):
         return None, (f"the record binds {path} without the sha256 of every file it reads beside itself "
                       f"({', '.join(SPEC_CODE_TREE)}); the helpers and schemas behind the re-derivation are not bound"), "error"
     tree: dict[str, bytes] = {path: main}
-    for relative in SPEC_CODE_TREE:
+    for relative in named:
         data, why = provenance.code.read(commit, relative)
         if data is None:
             return None, f"{relative} cannot be read at {str(commit)[:12]} ({why})", "hold"
@@ -1783,6 +1784,9 @@ def load_code_module(provenance: Provenance, code_file: dict[str, Any]) -> tuple
             return None, (f"{relative} at {str(commit)[:12]} hashes to {sha256_bytes(data)}; the record's tree names "
                           f"{named[relative]}"), "error"
         tree[relative] = data
+    if ("scripts/campaign/person_acquisition.py" not in tree
+            and b"person_acquisition" in tree.get("scripts/validate-triage.py", b"")):
+        return None, "the record omits the person acquisition helper this validator reads", "error"
     key = sha256_bytes(canonical_json({rel: sha256_bytes(_lf(data)) for rel, data in sorted(tree.items())}) + path.encode("utf-8"))
     if key in provenance.modules:
         module, why = provenance.modules[key]
@@ -2346,14 +2350,20 @@ def validate(
         catalog = {u: cu for u, cu in catalog.items() if u in triages or (cu.accession is not None and cu.accession == report.accession)}
 
     for unit, triage in triages.items():
-        from campaign.person_acquisition import DECISIONS_FIELD, resolve_triage_request, validate_questions
+        person = person_acquisition_module()
+        preview = payload_only and person.DECISIONS_FIELD in triage and not (triage_dir / REVIEW_LOG).is_file()
         try:
-            validate_questions(triage)
-            if DECISIONS_FIELD in triage:
-                resolve_triage_request(triage, report.payloads[unit]["decision_id"], triage_dir)
+            person.validate_questions(triage)
+            if preview:
+                person.validate_decision_shape(triage)
+                report.add("hold", "T-ACQUISITION", unit,
+                           "Structural preview only: person acquisition evidence awaits post-commit validation; not runnable")
+            elif person.DECISIONS_FIELD in triage:
+                person.resolve_triage_request(triage, report.payloads[unit]["decision_id"], triage_dir)
         except (ValueError, OSError, KeyError, StopIteration) as error:
             report.add("error", "T-ACQUISITION", unit, f"Person acquisition evidence does not bind: {error}")
-        _check_unit(report, unit, triage, triages, catalog, by_key if listed else None, resolver, answered[unit])
+        _check_unit(report, unit, triage, triages, catalog, by_key if listed else None, resolver, answered[unit],
+                    person_acquisition_preview=preview)
 
     _check_cross_unit(report, triages, listed, resolver, answered)
     if given is not None and provenance.bound_listings:
@@ -2473,6 +2483,7 @@ def _check_unit(
     listed: dict[str, ListedMember] | None,
     resolver: Resolver,
     answered: set[str] | None = None,
+    person_acquisition_preview: bool = False,
 ) -> None:
     answered = set(answered or ())
     v2 = t.get("schema") == SCHEMA_V2_ID
@@ -2687,6 +2698,8 @@ def _check_unit(
             report.add("error", "T-CHROM", unit, "a ready unit cannot have unknown chromatography")
         for code in sorted(flags & blocking_flags_for(t)):
             if code not in answered:
+                if code == "acquisition_unresolved" and person_acquisition_preview:
+                    continue  # T-ACQUISITION above is a hold until the persisted answer/revision is checked.
                 where = (f"a person_answer in {REVIEW_LOG} with question_code {code} for this payload or one it supersedes"
                          if v2 else f"person_answers code {code}")
                 report.add("error", "T-STATUS", unit, f"flag {code} keeps the unit from being ready until a person answers it ({where})")
@@ -3275,6 +3288,19 @@ def _render(report: Report) -> str:
 
 
 # ------------------------------------------------------------------------------ --emit-selection (section 2.4)
+
+
+def person_acquisition_module():
+    """Load this validator snapshot's hash-bound helper, also under python -I."""
+    path = Path(__file__).resolve().parent / "campaign" / "person_acquisition.py"
+    name = "triage_person_acquisition_" + sha256_bytes(path.read_bytes())
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, path)
+        assert spec and spec.loader
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+    return sys.modules[name]
 
 
 def _curated():

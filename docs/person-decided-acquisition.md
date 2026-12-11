@@ -46,8 +46,12 @@ unit entry adds the following map, clears `needs_person`, and **retains the bloc
 }
 ```
 
-The expander copies both fields deterministically into v2 payloads. Validators require the actual
-hash-chained log, the ancestral question proposing that exact file and type, and a subsequent revision
+The expander copies both fields deterministically into v2 payloads. Validators require
+persisted evidence before a unit can pass. In-session `payload_only` checks validate structure but
+hold the unit until the wrapper has stored the real answer-caused revision; previews never certify
+an answer or produce runnable PASS. Only one `acquisition_unresolved` question is permitted per
+payload, so a single answer cannot silently cover a second question hidden by a duplicate code.
+The binding checks require the actual hash-chained log, the ancestral question proposing that exact file and type, and a subsequent revision
 caused by the cited answer. Changing a file, type, answer, question or payload requires new matching
 evidence. Existing independent Class and manifest approvals still apply.
 
@@ -63,7 +67,9 @@ plan; there is no new free-standing execution override or MCP argument.
 Rule: `header_unknown_decided_by_person_2026_12_11`. Basis: `person_answer`.
 
 Interactive refuses an unapproved/unsupported/missing answer, input outside the unit, unreadable or
-already typed header, or MS2 not confirmed. Under the binding disposition, each accepted input records
+already typed header, or MS2 not confirmed. Input lineage must bind the selected member; a relative input
+cannot borrow another kept member's evidence. Polarity split assignments carry the same person-decision
+evidence as ordinary assignments. Under the binding disposition, each accepted input records
 the exact decision; the per-file record and `analysis_files.csv.acquisition_type` carry the decided
 Console type. Original header fields remain unchanged. Refusals include a per-input reason.
 

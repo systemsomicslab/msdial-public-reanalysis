@@ -51,6 +51,27 @@ class PersonAcquisitionTests(unittest.TestCase):
         self.assertNotEqual("pass", report.unit_verdict(self.unit))
         self.assertIn("acquisition_unresolved", vt.BLOCKING_FLAGS)
 
+    def test_structural_preview_never_passes_without_persisted_answer_evidence(self):
+        (self.folder / "review-log.jsonl").unlink()
+        preview = self.validate()
+        self.assertEqual("hold", preview.unit_verdict(self.unit))
+        self.assertTrue(any(f.check == "T-ACQUISITION" and f.level == "hold" for f in preview.findings))
+        full = vt.validate(self.folder, vt.read_catalog(te.fixture_dir("ST002747") / "catalog.json"),
+                           vt.read_listing(te.load("ST002747")[2]))
+        self.assertTrue(any(f.check == "T-ACQUISITION" and f.level == "error" for f in full.findings))
+
+    def test_duplicate_question_codes_are_refused_before_an_answer_can_be_shown(self):
+        import importlib.util
+        source = Path(__file__).resolve().parents[1] / "scripts/record-person-answer.py"
+        spec = importlib.util.spec_from_file_location("person_acquisition_answer_preview", source)
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        question = json.loads((self.folder / f"{self.unit}.json").read_bytes())
+        question["needs_person"].append(copy.deepcopy(question["needs_person"][0]))
+        with self.assertRaisesRegex(ValueError, "Only one"):
+            module.questions(question)
+
     def test_decision_log_refuses_a_changed_answer_reference(self):
         report = vdl.Report()
         vdl.check_review_log(report, vdl.Accession(self.folder), [])
