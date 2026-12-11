@@ -39,7 +39,7 @@ SCHEMA_PATH = "schemas/msdial-unit-triage-spec.v1.json"
 EXPANDER_PATH = "scripts/expand-triage-spec.py"
 DIGEST_PATH = "scripts/triage-digest.py"
 # What a session's code tree holds (run-triage-agent.py CODE_FILES), copied into a released-code folder as well.
-CODE_FILES = (EXPANDER_PATH, DIGEST_PATH, "scripts/triage-spec-server.py", "scripts/validate-triage.py",
+CODE_FILES = (EXPANDER_PATH, DIGEST_PATH, "scripts/triage-spec-server.py", "scripts/validate-triage.py", "scripts/campaign/person_acquisition.py",
               "schemas/msdial-unit-triage.v1.json", "schemas/msdial-unit-triage.v2.json", SCHEMA_PATH)
 FIXTURES = ROOT / "tests" / "fixtures" / "triage-eval"
 CATALOG_SERVER = "msdial-repository-catalog"

@@ -281,6 +281,12 @@ the complete `campaign_event` row encoded as sorted-key, compact UTF-8 JSON (`en
 recomputed; no private ledger path is recorded. The event's `triage_sha256` must identify this payload or one in
 its revision lineage, not merely a matching unit key. Every other code still requires a question the payload raises.
 
+**Read-Unknown acquisition (B2, 2026-12-11).** The default remains exclusion as
+`acquisition_unresolved`. A per-file exception follows the same question, person-answer, revision and
+manifest-approval path, never a declaration or agent inference. See
+[the exact contract and gate checks](person-decided-acquisition.md). `T-ACQUISITION` and
+`L-ACQUISITION` reject unbound evidence; ACQ-1 reports accepted exceptions as WARN, never PASS.
+
 ### 2.3 Envelope: `msdial-llm-decision-record.v1` (`schemas/msdial-llm-decision-record.v1.json`)
 
 The model writes only the spec, and code expands it into the payloads. The envelope is written by the wrapper that
