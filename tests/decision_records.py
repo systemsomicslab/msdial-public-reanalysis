@@ -280,7 +280,7 @@ def _module(name: str, path: Path) -> Any:
 FINISHED_AT = "2026-11-16T09:10:00+09:00"  # write_record's finished_at: the expansion's decided_at
 # What the expander and the digest script read beside themselves (validate-triage.py SPEC_CODE_TREE), bound by sha256.
 SPEC_CODE_TREE = ("scripts/validate-triage.py", "schemas/msdial-unit-triage.v1.json", "schemas/msdial-unit-triage.v2.json",
-                  SCHEMA_PATH)
+                  SCHEMA_PATH, "scripts/campaign/person_acquisition.py")
 
 
 def tree(files: Mapping[str, bytes]) -> dict[str, str]:
