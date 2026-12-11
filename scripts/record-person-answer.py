@@ -53,6 +53,8 @@ CHANNEL = curated.PERSON_ANSWER_CHANNEL
 def questions(payload: dict[str, Any]) -> dict[str, str]:
     """{question code: what it asks} for the payload: its blocking flags, its needs_person questions, and
     inferred_low_confidence when a ready unit keeps a file inferred at low confidence."""
+    from campaign.person_acquisition import validate_questions
+    validate_questions(payload)
     out: dict[str, str] = {}
     for flag in payload.get("flags") or []:
         if isinstance(flag, dict) and flag.get("code") in validator.BLOCKING_FLAGS:
@@ -99,7 +101,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{payload_path.name} is not readable JSON: {error}", file=sys.stderr)
         return 3
     decision_id = hashlib.sha256(data).hexdigest()
-    asked = questions(payload if isinstance(payload, dict) else {})
+    try:
+        asked = questions(payload if isinstance(payload, dict) else {})
+    except ValueError as error:
+        print(f"invalid person question: {error}; nothing was recorded", file=sys.stderr)
+        return 2
     shown = {"unit": args.unit, "payload": payload_path.name, "decision_id": decision_id,
              "status": payload.get("status") if isinstance(payload, dict) else None, "questions": asked}
     if not args.by:

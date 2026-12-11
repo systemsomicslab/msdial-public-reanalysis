@@ -23,7 +23,7 @@ sys.path.insert(0, str(TESTS))
 import decision_records as records  # noqa: E402
 import triage_eval as te  # noqa: E402
 
-SKILL_VERSION = "1.3.0"
+SKILL_VERSION = "1.4.0"
 SEEN_BY_THE_AGENT = [
     ".claude/skills/msdial-unit-triage/SKILL.md",
     "prompts/unit-triage-task.v2.md",

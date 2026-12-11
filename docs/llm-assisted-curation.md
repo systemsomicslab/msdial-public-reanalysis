@@ -272,7 +272,8 @@ or low-confidence file was answered then passes. A `needs_person` unit stays `ne
 cause of a revision (section 2.4) that makes it ready.
 
 **Read-Unknown acquisition (B2, 2026-12-11).** The default remains exclusion as
-`acquisition_unresolved`. A per-file exception follows the same question, person-answer, revision and
+`acquisition_unresolved`. From skill 1.4.0, the per-file decision follows the flow below.
+A per-file exception follows the same question, person-answer, revision and
 manifest-approval path, never a declaration or agent inference. See
 [the exact contract and gate checks](person-decided-acquisition.md). `T-ACQUISITION` and
 `L-ACQUISITION` reject unbound evidence; ACQ-1 reports accepted exceptions as WARN, never PASS.
@@ -301,7 +302,7 @@ launched the agent (`scripts/run-triage-agent.py`), from the harness's own trans
     {"role": "metadata_text", "path": "inputs/AN004552.mwtab.txt", "sha256": "...", "bytes": 0,
      "source_url": "https://www.metabolomicsworkbench.org/rest/study/analysis_id/AN004552/mwtab/txt"}
   ],
-  "skill": {"name": "msdial-unit-triage", "version": "1.3.0", "path": ".claude/skills/msdial-unit-triage/SKILL.md",
+  "skill": {"name": "msdial-unit-triage", "version": "1.4.0", "path": ".claude/skills/msdial-unit-triage/SKILL.md",
             "sha256": "...", "repo_commit": "<40 hex>"},
   "wrapper": {"path": "scripts/run-triage-agent.py", "sha256": "...", "repo_commit": "<40 hex, or null>"},
   "prompt": {"template_path": "prompts/unit-triage-task.v2.md", "template_sha256": "...",
@@ -328,7 +329,7 @@ launched the agent (`scripts/run-triage-agent.py`), from the harness's own trans
                "script": {"path": "scripts/triage-digest.py", "version": "1.1.0", "sha256": "...",
                           "repo_commit": "<40 hex>"}},
     "context": {"decided_at": "<finished_at>", "model": "claude-opus-5-5", "agent": "claude-code",
-                "skill_version": "1.3.0", "purpose": null}
+                "skill_version": "1.4.0", "purpose": null}
   }
 }
 ```
@@ -560,7 +561,8 @@ accession), `L-CAUSE` (the cause is not an entry of its kind at that `seq`: a `p
 ledger `header_reconciliation` line of that `seq` about the revised unit or one of its children), `L-FLAG` (the
 blocking flag dropped without a named person's answer to its code, read as `validate-triage.py` `T-REVISION` reads
 it), `D-CHAIN` (a ledger line that does not parse, counts out of order, does not chain or has no standing),
-`D-ENTRY` (a ledger kind the export does not write), `D-PATH` (a ledger line holding an absolute path),
+`L-ACQUISITION` (a per-input acquisition decision lacks its exact ancestral question, named-person answer
+or answer-caused revision), `D-ENTRY` (a ledger kind the export does not write), `D-PATH` (a ledger line holding an absolute path),
 `D-TRIAGE` (a `triage_recorded` whose `triage_sha256` is no payload's, or whose `triage_relative_path` names a
 file that does not hash to it) and `D-HEAD`. A `triage_validated` with a null head (the log was empty at the plan)
 passes. Exit status 0 nothing refused, 1 refused, 2 not readable.
