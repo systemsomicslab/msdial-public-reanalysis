@@ -101,6 +101,14 @@ class PersonAcquisitionTests(unittest.TestCase):
         check = self.gate(method="DDA")
         self.assertEqual(acq.verifier.FAIL, check.status, check.detail)
 
+    def test_gate_still_refuses_a_typed_header_contradiction(self):
+        check = self.gate(method="DDA", mode="SWATH", decided="SWATH")
+        self.assertEqual(acq.verifier.FAIL, check.status, check.detail)
+
+    def test_gate_refuses_an_unknown_record_with_header_basis(self):
+        check = self.gate(record_basis=False)
+        self.assertEqual(acq.verifier.FAIL, check.status, check.detail)
+
     def test_gate_refuses_basis_without_binding_record(self):
         check = self.gate(binding=False)
         self.assertEqual(acq.verifier.FAIL, check.status, check.detail)
