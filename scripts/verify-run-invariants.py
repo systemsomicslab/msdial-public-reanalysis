@@ -5953,7 +5953,9 @@ def _person_acquisition_mapping(record: dict, value: str, dispositions: list[dic
         decision = decisions.get(input_key.casefold())
         if decision is None:
             continue
-        if result.get("key_basis") != request["key_basis"] or result.get("by_input", {}).get(input_key.casefold()) != decision:
+        applied = result.get("by_input")
+        if (result.get("key_basis") != request["key_basis"] or not isinstance(applied, dict)
+                or applied.get(input_key.casefold()) != decision):
             raise ValueError("binding disposition does not record the exact per-input person decision")
         if decision["acquisition_type"] != value or record.get("console_acquisition_type") != value:
             raise ValueError("person-decided type differs from this CSV row or per-file record")
