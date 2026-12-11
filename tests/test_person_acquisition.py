@@ -72,6 +72,31 @@ class PersonAcquisitionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Only one"):
             module.questions(question)
 
+    def test_old_code_trees_still_rederive_but_new_helpers_cannot_be_omitted(self):
+        root = self.root / "snapshot"
+        script = "scripts/expand-triage-spec.py"
+        files = {script: b"VALUE = 'synthetic snapshot'\n",
+                 **{name: b"{}\n" for name in vt.LEGACY_SPEC_CODE_TREE}}
+        files["scripts/validate-triage.py"] = b"# synthetic old validator without extra dependencies\n"
+        for name, data in files.items():
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        from person_acquisition_fixture import digest
+        record = {"path": script, "repo_commit": "a" * 40, "sha256": digest(files[script]),
+                  "tree": {name: digest(files[name]) for name in vt.LEGACY_SPEC_CODE_TREE}}
+        provenance = vt.Provenance(vt.CodeSource(root), None, None)
+        module, why, _level = vt.load_code_module(provenance, record)
+        self.assertIsNone(why)
+        self.assertEqual("synthetic snapshot", module.VALUE)
+        changed = b"# synthetic new validator reads person_acquisition\n"
+        (root / "scripts/validate-triage.py").write_bytes(changed)
+        record["tree"]["scripts/validate-triage.py"] = digest(changed)
+        module, why, level = vt.load_code_module(vt.Provenance(vt.CodeSource(root), None, None), record)
+        self.assertIsNone(module)
+        self.assertEqual("error", level)
+        self.assertIn("omits", why)
+
     def test_decision_log_refuses_a_changed_answer_reference(self):
         report = vdl.Report()
         vdl.check_review_log(report, vdl.Accession(self.folder), [])
