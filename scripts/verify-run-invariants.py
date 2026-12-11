@@ -5937,9 +5937,36 @@ def _declared_dia_family(dispositions: list[dict]) -> "tuple[str, str] | None":
     return None
 
 
+def _person_acquisition_inputs(dispositions: list[dict]) -> set[str]:
+    """Inputs a binding request claims, even when its answer evidence is invalid."""
+    by_input = [request["by_input"] for item in dispositions
+                if isinstance(request := item.get("person_decided_acquisition_request"), dict)
+                and isinstance(request.get("by_input"), dict)]
+    if not by_input:
+        return set()
+    scripts = str(Path(__file__).resolve().parent)
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    from campaign.person_acquisition import relative_key
+    claimed = set()
+    for decisions in by_input:
+        for key in decisions:
+            try:
+                claimed.add(relative_key(key))
+            except ValueError:
+                continue
+    return claimed
+
+
 def _person_acquisition_mapping(record: dict, value: str, dispositions: list[dict], input_key: str) -> str:
     """A frozen decision sanctions only this read Unknown header, input and Console type."""
-    from campaign.person_acquisition import BASIS, RULE, REQUEST_FIELD, RESULT_FIELD, validate_request
+    scripts = str(Path(__file__).resolve().parent)
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    from campaign.person_acquisition import BASIS, RULE, REQUEST_FIELD, RESULT_FIELD, relative_key, validate_request
+    input_key = relative_key(input_key)
+    if record.get("console_acquisition_type") not in CONSOLE_ACQUISITION_TYPES:
+        raise ValueError("person decision requires a recorded console_acquisition_type of DDA, SWATH or AIF")
     if (record.get("console_acquisition_basis") != BASIS or record.get("acquisition_mode") != "Unknown"
             or _record_header_console(record) is not None or record.get("has_ms2") is not True
             or record.get("outcome", "ok") not in ("ok", "reused")):
@@ -6073,7 +6100,13 @@ def check_acquisition_type_is_the_headers(
                    failures=failures[:10], rows=len(rows), types=types, **evidence)
 
     records = _per_file_records(provenance) if provenance is not None else {}
-    if provenance is None or not records or gcms:
+    dispositions = _binding_dispositions(provenance) if provenance is not None else []
+    aliases = _input_keys_by_console_path(provenance) if provenance is not None else {}
+    input_directory = _data_root(provenance) if provenance is not None else ""
+    person_inputs = _person_acquisition_inputs(dispositions)
+    claimed_rows = any(_aif_input_key(_input_key(row, aliases), input_directory).casefold() in person_inputs
+                       for row in rows)
+    if provenance is None or (not records and not claimed_rows) or gcms:
         if failures:
             refuse()
             return
@@ -6095,13 +6128,9 @@ def check_acquisition_type_is_the_headers(
         report.add("ACQ-1", stage, ACQ1_TITLE, NOT_EVALUABLE, csv_reason)
         return
     extracted = _extractor_records(provenance, report.workspace)
-    aliases = _input_keys_by_console_path(provenance)
-    dispositions = _binding_dispositions(provenance)
     decisions = _declared_vs_header(dispositions)
     declared_dia = _declared_dia_family(dispositions)
     multi_ce_recorded = any(isinstance(item.get(AIF_MULTI_CE_FIELD), dict) for item in dispositions)
-    # The data root aif_collision_energies_by_input's keys are relative to (_data_root).
-    input_directory = _data_root(provenance)
     warnings: list[str] = []
     basis: Counter = Counter()
     sources: Counter = Counter()
@@ -6118,6 +6147,20 @@ def check_acquisition_type_is_the_headers(
         header = extracted.get(key) if key else None
         method = str((record or {}).get("acquisition_mode") or "") or _extractor_method(header)
         windows = _isolation_windows(header)
+        # A person claim must not fall back to the legacy or missing-record paths.
+        person_warning = ""
+        person_input = _aif_input_key(str((record or {}).get("file") or "") or key or path, input_directory)
+        if (record or {}).get("console_acquisition_basis") == "person_answer" or person_input.casefold() in person_inputs:
+            try:
+                if record is None:
+                    raise ValueError("binding person acquisition request names this input, but its raw-header record is missing")
+                extracted_method = _extractor_method(header)
+                if extracted_method and extracted_method != "Unknown":
+                    raise ValueError(f"extractor header gives {extracted_method}, not Unknown")
+                person_warning = _person_acquisition_mapping(record, value, dispositions, person_input)
+            except (ValueError, KeyError, TypeError) as error:
+                failures.append(f"{name}: person acquisition decision refused: {error}")
+                continue
         if record is None:
             basis["no_record"] += 1
             sources["no_record"] += 1
@@ -6131,22 +6174,6 @@ def check_acquisition_type_is_the_headers(
             console = record.get("console_acquisition_type")
             decided = str(record.get("console_acquisition_basis") or "")
             header_console = _record_header_console(record)
-            person_warning = ""
-            if (method == "Unknown" and header_console is None and dispositions
-                    and record.get("outcome", "ok") in ("ok", "reused") and decided != "person_answer"):
-                failures.append(f"{name}: a read Unknown header has no binding person_answer acquisition decision")
-                continue
-            if decided == "person_answer":
-                try:
-                    extracted_method = _extractor_method(header)
-                    if extracted_method and extracted_method != "Unknown":
-                        raise ValueError(f"extractor header gives {extracted_method}, not Unknown")
-                    person_warning = _person_acquisition_mapping(
-                        record, value, dispositions,
-                        _aif_input_key(str(record.get("file") or "") or path, input_directory) or "")
-                except (ValueError, KeyError, TypeError) as error:
-                    failures.append(f"{name}: person acquisition decision refused: {error}")
-                    continue
             if console is not None and console not in CONSOLE_ACQUISITION_TYPES:
                 failures.append(f"{name}: its record's console_acquisition_type {console!r} is no Console type, so "
                                 "its header verdict was never resolved to DDA, SWATH or AIF")
