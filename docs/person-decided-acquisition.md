@@ -85,13 +85,15 @@ Console type. Original header fields remain unchanged; MS2 proof is recorded sep
 `person_acquisition_decision.ms2_evidence` (`has_ms2` or `ms_levels`). Any per-input refusal holds the
 **whole unit**, with per-input reasons, rather than silently dropping that file and running the rest.
 
-From the author's 2026-12-12 decision, **all newly prepared AIF-acquired units run natively as AIF**,
-whether single CE or mixed single/multiple CE, for header-typed and person-decided inputs alike
-(`aif_native_processing_2026_12_12`). This supersedes single-CE AIF-to-SWATH for new dispositions;
-historical `single_ce_aif_as_swath_2026_10_07` records remain readable. DDA/SWATH headers are not
-reclassified by CE count. Existing multi-energy AIF checks still require recorded energies and a
-capable Console. `console_processing_basis` records that processing policy separately from the
-person's acquisition basis. No Console build or pin changes are made here.
+**Single-CE AIF runs as SWATH at cutoff 0**, under `single_ce_aif_as_swath_2026_10_07`, for header-typed
+and person-decided inputs alike (option (a), confirmed by the author after the 2026-12-12 Console test).
+The person's acquired type stays AIF, `console_acquisition_basis` stays `person_answer`, and
+`console_processing_basis` records `aif_single_ce_as_swath`. The binding disposition and matching
+single CE must support the SWATH processing type. Header co-members retain their baseline mapping.
+More than one CE over the unit, including mixed single/multi-CE files, retains #825, each file's CE
+set and the unchanged #106 rule/factor (`aif_ms2dec_amplitude_cutoff_v1`, default 0.5).
+DDA/SWATH headers are not reclassified by CE count. The native-AIF proposal is withdrawn; the prior
+attribution to a later author decision was incorrect. No Console build or pin changes are made here.
 
 ACQ-1 accepts the exception only if the read-Unknown, MS2-bearing per-file record and exact input/type
 match the binding disposition's request and applied result, including the same person-answer evidence.

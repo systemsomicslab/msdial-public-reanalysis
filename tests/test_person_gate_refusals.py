@@ -43,7 +43,7 @@ class PersonGateRefusalTests(unittest.TestCase):
         self.baseline = copy.deepcopy(self.unit.manifest)
         self.reset()
 
-    def set_scope(self, kind):
+    def set_scope(self, kind, *, multi=False):
         folder = self.unit.root / f"evidence-{kind}"
         triage, sha = evidence(folder, {KEY: {"member_path": "folder/S0.mzML", "acquisition_type": kind}})
         request = person.resolve_triage_request(triage, sha, folder)
@@ -55,8 +55,12 @@ class PersonGateRefusalTests(unittest.TestCase):
             REQUEST: copy.deepcopy(request), "rows_kept": triage["rows"]}}
         self.record.update(console_acquisition_type=kind, person_acquisition_decision={
             "rule": RULE, "input_key": KEY, **copy.deepcopy(decision), "ms2_evidence": "has_ms2"})
+        if kind == "AIF" and not multi:
+            self.disposition["aif_run_as_swath"] = {"rule": acq.verifier.AIF_AS_SWATH_RULE, "collision_energies": [30.0]}
+            self.record.update(console_acquisition_type="SWATH", console_processing_basis=acq.verifier.AIF_AS_SWATH_BASIS,
+                               ms2_collision_energies=[30.0])
         if hasattr(self, "rows"):
-            self.rows[0]["acquisition_type"] = kind
+            self.rows[0]["acquisition_type"] = self.record["console_acquisition_type"]
 
     def reset(self):
         self.unit.manifest = copy.deepcopy(self.baseline)
@@ -92,6 +96,32 @@ class PersonGateRefusalTests(unittest.TestCase):
                 self.assertIn(RULE, check.detail)
                 self.assertIn("Synthetic test reviewer", check.detail)
                 self.assertEqual({"person_answer": 1}, check.evidence["sources"])
+
+    def test_single_ce_person_aif_requires_the_swath_rule_and_matching_energy(self):
+        for case in ("valid", "rule_missing", "rule_wrong", "basis_missing", "energy_missing", "energy_wrong", "multiple_energies", "native_aif"):
+            with self.subTest(case=case):
+                self.reset()
+                self.set_scope("AIF")
+                if case == "rule_missing":
+                    self.disposition.pop("aif_run_as_swath")
+                elif case == "rule_wrong":
+                    self.disposition["aif_run_as_swath"]["rule"] = "not-approved"
+                elif case == "basis_missing":
+                    self.record.pop("console_processing_basis")
+                elif case == "energy_missing":
+                    self.record.pop("ms2_collision_energies")
+                elif case == "energy_wrong":
+                    self.record["ms2_collision_energies"] = [40.0]
+                elif case == "multiple_energies":
+                    self.record["ms2_collision_energies"] = [10.0, 30.0]
+                elif case == "native_aif":
+                    self.record["console_acquisition_type"] = self.rows[0]["acquisition_type"] = "AIF"
+                check = self.check()
+                self.assertEqual(acq.verifier.WARN if case == "valid" else acq.verifier.FAIL, check.status, check.detail)
+                if case == "valid":
+                    self.assertIn(acq.verifier.AIF_AS_SWATH_RULE, check.detail)
+                    self.assertEqual("AIF", self.record["person_acquisition_decision"]["acquisition_type"])
+                    self.assertEqual("Unknown", self.record["acquisition_mode"])
 
     def test_run_triage_hash_must_match_request(self):
         self.unit.manifest["project"]["repository_metadata"]["curated_selection"]["triage_sha256"] = "0" * 64
@@ -272,7 +302,7 @@ class PersonGateRefusalTests(unittest.TestCase):
         for case in ("valid", "processing_basis", "console", "energies"):
             with self.subTest(case=case):
                 self.reset()
-                self.set_scope("AIF")
+                self.set_scope("AIF", multi=True)
                 self.record.update(console_acquisition_type="AIF", ms2_collision_energies=[10.0, 20.0],
                                    console_processing_basis=acq.verifier.AIF_MULTI_CE_BASIS)
                 self.disposition["aif_multi_ce_run"] = {
