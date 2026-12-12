@@ -6032,7 +6032,19 @@ def _person_acquisition_mapping(record: dict, value: str, dispositions: list[dic
         if (result.get("key_basis") != request["key_basis"] or not isinstance(applied, dict)
                 or applied.get(input_key.casefold()) != decision):
             raise ValueError("binding disposition does not record the exact per-input person decision")
-        if decision["acquisition_type"] != value or record.get("console_acquisition_type") != value:
+        acquisition = decision["acquisition_type"]
+        if acquisition == "AIF" and value == "SWATH":
+            energies, why = _aif_as_swath_energies(disposition.get(AIF_AS_SWATH_FIELD))
+            if (energies is None or record.get("console_processing_basis") != AIF_AS_SWATH_BASIS
+                    or _energy_set(record.get("ms2_collision_energies")) != _energy_set(energies)):
+                raise ValueError("person-decided AIF requires the single-CE SWATH rule and matching energy: " + why)
+        elif acquisition == "AIF" and value == "AIF":
+            if (not isinstance(disposition.get(AIF_MULTI_CE_FIELD), dict)
+                    or record.get("console_processing_basis") != AIF_MULTI_CE_BASIS):
+                raise ValueError("person-decided AIF may run natively only on the multi-CE #825 path")
+        elif acquisition != value:
+            raise ValueError("person-decided type differs from this CSV row or per-file record")
+        if record.get("console_acquisition_type") != value:
             raise ValueError("person-decided type differs from this CSV row or per-file record")
         if record.get("person_acquisition_decision") != {
                 "rule": RULE, "input_key": input_key.casefold(), **decision, "ms2_evidence": ms2_proof}:
@@ -6044,7 +6056,8 @@ def _person_acquisition_mapping(record: dict, value: str, dispositions: list[dic
                 verified[digest] = True
         answer = decision["person_answer"]
         entry = answer["entry"]
-        return (f"{RULE}; person_answer seq {answer['seq']} ({answer['entry_sha256']}), "
+        processing = f"; acquired AIF, processed SWATH under {AIF_AS_SWATH_RULE}" if acquisition == "AIF" and value == "SWATH" else ""
+        return (f"{RULE}{processing}; person_answer seq {answer['seq']} ({answer['entry_sha256']}), "
                 f"by {entry['by']}: {entry['answer']}")
     raise ValueError("no binding disposition records this exact input and person-decided type")
 
@@ -6092,8 +6105,8 @@ def check_acquisition_type_is_the_headers(
     disposition (no campaign) the rows' energies must agree and the Console must be shown the same way. Where the
     inputs' sets differ and nothing is refused, ACQ-1 is a WARN that names each set and the decision: that the sets
     differ is recorded (record_only) and never stops the run, while every refusal above still does. A
-    single-energy AIF unit newly prepared from 2026-12-12 runs as native AIF. Historical SWATH mappings
-    under single_ce_aif_as_swath_2026_10_07 remain verifiable. A record written before header_console_acquisition_type existed gives DDA,
+    single-energy AIF unit runs as SWATH under single_ce_aif_as_swath_2026_10_07, whether typed by a header
+    or a person's answer. A record written before header_console_acquisition_type existed gives DDA,
     SWATH or AIF as its acquisition_mode says, and the extractor's own verdict is read beside it, as before;
     the exemption that let a disposition keep the declaration over a header below 0.8 confidence is gone.
     A WARN only names what a row's type rests on where it is not a header's: the repository's declaration

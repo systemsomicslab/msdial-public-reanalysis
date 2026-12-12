@@ -26,8 +26,10 @@ Obtain one explicit decision per unit for the complete displayed file/type mappi
 `--decision-id <shown hash> --accept-unit`, or record rejection with `--reject-all-shown`; never infer
 structured consent from free text. The ready revision must retain exactly the accepted mapping.
 Partial acceptance requires a revised question and new confirmation, not an agent-selected subset.
-New AIF-acquired units run as AIF, including single-CE and mixed-CE inputs (2026-12-12); multi-CE still
-requires #825. Never reclassify DDA or SWATH based on CE count. Missing independent original evidence
+Single-CE AIF runs as SWATH at cutoff 0 under `single_ce_aif_as_swath_2026_10_07`, for header and person
+bases alike. Record a person's acquired AIF separately from the SWATH processing basis. Multi-CE,
+including mixed single/multi-CE files, still requires #825 and the unchanged #106 cutoff/factor.
+Never reclassify DDA or SWATH based on CE count. Missing independent original evidence
 holds ACQ-1; any refused person decision holds the entire unit. Split children inherit only their
 own admitted decisions while retaining the original evidence hashes.
 
