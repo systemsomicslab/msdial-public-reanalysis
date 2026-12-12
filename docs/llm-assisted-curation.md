@@ -277,6 +277,9 @@ A per-file exception follows the same question, person-answer, revision and
 manifest-approval path, never a declaration or agent inference. See
 [the exact contract and gate checks](person-decided-acquisition.md). `T-ACQUISITION` and
 `L-ACQUISITION` reject unbound evidence; ACQ-1 reports accepted exceptions as WARN, never PASS.
+The person confirms the whole displayed unit mapping once (`--accept-unit`, with the exact
+`--decision-id`), which records all files/types and their mapping hash. Free text alone or partial
+acceptance does not authorize the route. Missing original evidence holds ACQ-1; it is never WARN.
 
 ### 2.3 Envelope: `msdial-llm-decision-record.v1` (`schemas/msdial-llm-decision-record.v1.json`)
 

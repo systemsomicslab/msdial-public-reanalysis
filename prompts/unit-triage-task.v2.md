@@ -50,3 +50,10 @@ Check it with `triage_spec_check` and fix what it reports with `Edit` until the 
 - Every decision is a model inference: give each group, exception and unit a `confidence` and a `rationale`, and ask
   rather than guess.
 - No absolute path, user name or e-mail address in the spec.
+
+## Explicit Acquisition Consent
+
+For `acquisition_unresolved`, show the complete proposed file/type mapping and obtain one whole-unit
+decision. Only the person's explicitly confirmed `--accept-unit` scope recorded against that exact
+question hash can support the ready revision. Do not infer consent from free text, add files, or
+silently drop accepted files. Partial acceptance requires a revised question and new confirmation.

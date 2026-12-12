@@ -25,7 +25,14 @@ are the only Console types; bare DIA is not one. Different folders with the same
 
 Show the actual question and full per-file list to the author. `record-person-answer.py` previews that
 structured proposal as well as its text. Only after the person answers in the conversation may the
-existing command record `--by` and their verbatim answer against that question's decision ID. Approval
+existing command record `--by` and their verbatim answer against that question's decision ID. The
+person accepts or rejects the **whole unit's proposed mapping**, not one command per file. Use
+`--decision-id <shown SHA-256> --accept-unit` only after they explicitly confirm the complete displayed
+list. The command records every relative input, member and type, plus the mapping's SHA-256 in
+`acquisition_acceptance`. `--reject-all-shown` records refusal and authorizes no override. No flag, a
+free-text answer alone, or a partial acceptance cannot make this route runnable. If the scope needs
+changing, show a revised question and obtain a new whole-unit answer; the agent must not translate
+"only A and B" into approval of A, B and C. Approval
 to develop this feature or a retention policy is not a person answer. Never supply an agent's answer
 or use a synthetic fixture as runtime approval.
 
@@ -52,7 +59,8 @@ hold the unit until the wrapper has stored the real answer-caused revision; prev
 an answer or produce runnable PASS. Only one `acquisition_unresolved` question is permitted per
 payload, so a single answer cannot silently cover a second question hidden by a duplicate code.
 The binding checks require the actual hash-chained log, the ancestral question proposing that exact file and type, and a subsequent revision
-caused by the cited answer. Changing a file, type, answer, question or payload requires new matching
+caused by the cited answer. The revision's decided mapping must equal the explicitly accepted mapping
+exactly; neither additions nor silent removals are allowed. Changing a file, type, answer, question or payload requires new matching
 evidence. Existing independent Class and manifest approvals still apply.
 
 Planning freezes the resolved `person_decided_acquisition_request` inside `curated_selection`, including
@@ -71,16 +79,24 @@ already typed header, or MS2 not confirmed. Input lineage must bind the selected
 cannot borrow another kept member's evidence. Polarity split assignments carry the same person-decision
 evidence as ordinary assignments. Under the binding disposition, each accepted input records
 the exact decision; the per-file record and `analysis_files.csv.acquisition_type` carry the decided
-Console type. Original header fields remain unchanged. Refusals include a per-input reason.
+Console type. Original header fields remain unchanged; MS2 proof is recorded separately as
+`person_acquisition_decision.ms2_evidence` (`has_ms2` or `ms_levels`). Any per-input refusal holds the
+**whole unit**, with per-input reasons, rather than silently dropping that file and running the rest.
 
-An explicit person-decided AIF stays AIF rather than being rewritten as SWATH by the default
-single-CE AIF-header rule. Existing multi-energy AIF checks still require recorded energies and a
+From the author's 2026-12-12 decision, **all newly prepared AIF-acquired units run natively as AIF**,
+whether single CE or mixed single/multiple CE, for header-typed and person-decided inputs alike
+(`aif_native_processing_2026_12_12`). This supersedes single-CE AIF-to-SWATH for new dispositions;
+historical `single_ce_aif_as_swath_2026_10_07` records remain readable. DDA/SWATH headers are not
+reclassified by CE count. Existing multi-energy AIF checks still require recorded energies and a
 capable Console. `console_processing_basis` records that processing policy separately from the
 person's acquisition basis. No Console build or pin changes are made here.
 
 ACQ-1 accepts the exception only if the read-Unknown, MS2-bearing per-file record and exact input/type
 match the binding disposition's request and applied result, including the same person-answer evidence.
-It is **WARN, never PASS**, naming the rule and answer. Typed headers (even the same type), a different
+It independently binds the request to the run's frozen triage hash and re-resolves the original
+question, review-log answer and revision. Runner copies use the original decision-record directory.
+Unreadable original evidence is **NOT_EVALUABLE and blocks the run**, not a WARN; altered evidence FAILs.
+It is **WARN, never PASS** when verified, naming the rule and answer. Typed headers (even the same type), a different
 type, missing binding decision, or missing MS2 FAIL. An independently retained typed extractor header
 also refuses the exception. Default B2 and typed-header comparisons otherwise remain unchanged.
 

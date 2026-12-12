@@ -62,3 +62,9 @@ leave alone, so keep their groups, flags and questions as the current spec has t
   the skill's `allowed-tools`.
 - Say in each revised unit's `rationale` what the cause changed.
 - No absolute path, user name or e-mail address in the spec. A person's name in a cause is not copied.
+
+## Explicit Acquisition Consent
+
+An acquisition revision must preserve exactly the whole-unit mapping explicitly recorded in the
+person's `acquisition_acceptance`, including every file and type. A negative, missing or partial
+acceptance does not authorize execution. Never enlarge consent or silently shrink the sample set.

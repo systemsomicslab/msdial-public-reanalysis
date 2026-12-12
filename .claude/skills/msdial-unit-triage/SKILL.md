@@ -22,6 +22,14 @@ and the file list to the person. Only their subsequent conversation answer, reco
 answer command and cited by the revision, can support a ready triage. Development approval is not that
 answer. Retain the flag and the exact review-log entry reference in the revised spec; never fabricate
 `--by`, an answer, or a blanket override. Typed headers and MS1-only files cannot use this exception.
+Obtain one explicit decision per unit for the complete displayed file/type mapping. Record it with
+`--decision-id <shown hash> --accept-unit`, or record rejection with `--reject-all-shown`; never infer
+structured consent from free text. The ready revision must retain exactly the accepted mapping.
+Partial acceptance requires a revised question and new confirmation, not an agent-selected subset.
+New AIF-acquired units run as AIF, including single-CE and mixed-CE inputs (2026-12-12); multi-CE still
+requires #825. Never reclassify DDA or SWATH based on CE count. Missing independent original evidence
+holds ACQ-1; any refused person decision holds the entire unit. Split children inherit only their
+own admitted decisions while retaining the original evidence hashes.
 
 ## Why this exists
 

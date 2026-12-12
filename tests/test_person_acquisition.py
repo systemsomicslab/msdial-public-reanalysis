@@ -124,7 +124,8 @@ class PersonAcquisitionTests(unittest.TestCase):
         record = acq._record(paths[0], method, decided, outcome="ok", has_ms2=has_ms2,
                              console_acquisition_basis=person.BASIS if record_basis else "header",
                              header_console_acquisition_type=method if method != "Unknown" else None,
-                             person_acquisition_decision={"rule": person.RULE, "input_key": "folder/s0.mzml", **decision})
+                             person_acquisition_decision={"rule": person.RULE, "input_key": "folder/s0.mzml", **decision,
+                                                          "ms2_evidence": "has_ms2"})
         record["has_ms2"] = has_ms2
         unit.preflight([record])
         disposition = acq._disposition([])
@@ -132,6 +133,9 @@ class PersonAcquisitionTests(unittest.TestCase):
             disposition.update({person.REQUEST_FIELD: self.request, person.RESULT_FIELD: {
                 "rule": person.RULE, "key_basis": person.KEY_BASIS, "by_input": self.request["by_input"], "refused": []}})
         unit.manifest["campaign_disposition"] = disposition
+        unit.manifest["project"]["repository_metadata"] = {"curated_selection": {
+            "path": str(self.folder / f"{self.unit}.r1.json"), "triage_sha256": self.sha,
+            person.REQUEST_FIELD: self.request, "rows_kept": self.triage["rows"]}}
         unit.csv(unit.rows(mode))
         return acq._check(acq.verifier.verify(unit.write(), "before-production"), "ACQ-1")
 
