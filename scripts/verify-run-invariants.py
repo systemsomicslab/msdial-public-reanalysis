@@ -6213,6 +6213,16 @@ def check_acquisition_type_is_the_headers(
                 extracted_method = _extractor_method(header)
                 if extracted_method and extracted_method != "Unknown":
                     raise ValueError(f"extractor header gives {extracted_method}, not Unknown")
+                extracted_acquisition = _extractor_acquisition(header)
+                extracted_ms2 = extracted_acquisition.get("hasMs2")
+                if isinstance(extracted_ms2, dict):
+                    extracted_ms2 = extracted_ms2.get("value")
+                extracted_levels = extracted_acquisition.get("msLevels")
+                if isinstance(extracted_levels, dict):
+                    extracted_levels = extracted_levels.get("value")
+                levels = {int(item) for item in extracted_levels if str(item).isdigit()} if isinstance(extracted_levels, list) else set()
+                if extracted_ms2 is False or (not isinstance(extracted_ms2, bool) and levels and 2 not in levels):
+                    raise ValueError("independent extractor header reports no MS2")
                 person_warning = _person_acquisition_mapping(record, value, dispositions, person_input,
                                                              provenance, verified_person_requests)
             except PersonAcquisitionEvidenceUnavailable as error:

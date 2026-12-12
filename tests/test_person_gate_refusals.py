@@ -259,6 +259,15 @@ class PersonGateRefusalTests(unittest.TestCase):
         self.unit.preflight([self.record], extractor=[acq._extracted(self.rows[0]["file_path"], "DDA")])
         self.assertIn("extractor header gives DDA", self.refused().detail)
 
+    def test_independent_extractor_cannot_deny_ms2_while_manifest_claims_it(self):
+        for flag, levels in ((False, [1, 2]), (None, [1]), ({"value": False}, {"value": [1, 2]})):
+            with self.subTest(flag=flag, levels=levels):
+                self.reset()
+                header = acq._extracted(self.rows[0]["file_path"], "Unknown")
+                header["acquisition"].update(hasMs2=flag, msLevels=levels)
+                self.unit.preflight([self.record], extractor=[header])
+                self.assertIn("independent extractor header reports no MS2", self.refused().detail)
+
     def test_person_aif_does_not_bypass_multi_energy_safety_checks(self):
         for case in ("valid", "processing_basis", "console", "energies"):
             with self.subTest(case=case):
