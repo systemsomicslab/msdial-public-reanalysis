@@ -136,6 +136,11 @@
         }
       }
     },
+    "person_decided_acquisition_by_input": {
+      "description": "Post-preflight only. Relative input paths, compared without case, bound to a kept member, Console type and ancestral review-log person answer. Never a blanket override.",
+      "type": "object", "minProperties": 1,
+      "additionalProperties": {"$ref": "#/$defs/person_acquisition_decision"}
+    },
     "needs_person": {
       "type": "array",
       "items": {
@@ -145,6 +150,11 @@
         "properties": {
           "code": {"$ref": "#/$defs/question_code"},
           "question": {"type": "string", "minLength": 1},
+          "person_decided_acquisition_by_input": {
+            "description": "The exact per-file proposal the person is asked to accept; no answer reference yet.",
+            "type": "object", "minProperties": 1,
+            "additionalProperties": {"$ref": "#/$defs/person_acquisition_proposal"}
+          },
           "row_indices": {"type": "array", "items": {"type": "integer", "minimum": 0}},
           "member_paths": {"type": "array", "items": {"type": "string"}}
         }
@@ -413,10 +423,35 @@
         "member_paths": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}}
       }
     },
+    "person_acquisition_proposal": {
+      "type": "object", "additionalProperties": false,
+      "required": ["member_path", "acquisition_type"],
+      "properties": {
+        "member_path": {"type": "string", "minLength": 1},
+        "acquisition_type": {"enum": ["DDA", "SWATH", "AIF"]}
+      }
+    },
+    "person_acquisition_decision": {
+      "type": "object", "additionalProperties": false,
+      "required": ["member_path", "acquisition_type", "person_answer"],
+      "properties": {
+        "member_path": {"type": "string", "minLength": 1},
+        "acquisition_type": {"enum": ["DDA", "SWATH", "AIF"]},
+        "person_answer": {
+          "type": "object", "additionalProperties": false,
+          "required": ["seq", "entry_sha256"],
+          "properties": {
+            "seq": {"type": "integer", "minimum": 1},
+            "entry_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+          }
+        }
+      }
+    },
     "question_code": {
       "description": "scope_targeted_dda was removed on 2026-11-18: inclusion- or exclusion-list DDA is in scope and is never a question (the flag targeted_dda informs a report).",
       "enum": [
         "scope_ms1_only",
+        "acquisition_unresolved",
         "shared_content",
         "no_signal",
         "folder_header_disagreement",
@@ -431,6 +466,7 @@
     "flag_code": {
       "description": "Blocking until a person answers: shared_content (in a unit that is not excluded), folder_header_disagreement, polarity_switching, ms1_only (MS1-only files kept), mixed_acquisition (modes mixed within one run), name_token_disputed. Informational, never blocking: targeted_dda (inclusion- or exclusion-list DDA, in scope; reports note the MS2-selection bias), duplicate_copies_excluded (byte-identical copies among excluded members only), catalog_defect, target_omics_doubt, segmented_acquisition (m/z-segmented DDA kept as separate files), declared_technical_disputed (file evidence contradicts the Catalog's declared technical fields and wins; informational since 2026-11-18), ms1_only_excluded (MS1-only files left out as ms1_only_no_msms), ms1_only_suspected (a weak MS1-only reading; the file is kept for the header preflight to decide).",
       "enum": [
+        "acquisition_unresolved",
         "mixed_acquisition",
         "ms1_only",
         "polarity_switching",

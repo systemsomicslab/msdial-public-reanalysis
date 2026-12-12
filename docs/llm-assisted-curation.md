@@ -271,6 +271,16 @@ about the current payload, after that person has answered in the conversation. A
 or low-confidence file was answered then passes. A `needs_person` unit stays `needs_person`: the answer is the
 cause of a revision (section 2.4) that makes it ready.
 
+**Read-Unknown acquisition (B2, 2026-12-11).** The default remains exclusion as
+`acquisition_unresolved`. From skill 1.4.0, the per-file decision follows the flow below.
+A per-file exception follows the same question, person-answer, revision and
+manifest-approval path, never a declaration or agent inference. See
+[the exact contract and gate checks](person-decided-acquisition.md). `T-ACQUISITION` and
+`L-ACQUISITION` reject unbound evidence; ACQ-1 reports accepted exceptions as WARN, never PASS.
+The person confirms the whole displayed unit mapping once (`--accept-unit`, with the exact
+`--decision-id`), which records all files/types and their mapping hash. Free text alone or partial
+acceptance does not authorize the route. Missing original evidence holds ACQ-1; it is never WARN.
+
 ### 2.3 Envelope: `msdial-llm-decision-record.v1` (`schemas/msdial-llm-decision-record.v1.json`)
 
 The model writes only the spec, and code expands it into the payloads. The envelope is written by the wrapper that
@@ -295,7 +305,7 @@ launched the agent (`scripts/run-triage-agent.py`), from the harness's own trans
     {"role": "metadata_text", "path": "inputs/AN004552.mwtab.txt", "sha256": "...", "bytes": 0,
      "source_url": "https://www.metabolomicsworkbench.org/rest/study/analysis_id/AN004552/mwtab/txt"}
   ],
-  "skill": {"name": "msdial-unit-triage", "version": "1.3.0", "path": ".claude/skills/msdial-unit-triage/SKILL.md",
+  "skill": {"name": "msdial-unit-triage", "version": "1.4.0", "path": ".claude/skills/msdial-unit-triage/SKILL.md",
             "sha256": "...", "repo_commit": "<40 hex>"},
   "wrapper": {"path": "scripts/run-triage-agent.py", "sha256": "...", "repo_commit": "<40 hex, or null>"},
   "prompt": {"template_path": "prompts/unit-triage-task.v2.md", "template_sha256": "...",
@@ -322,7 +332,7 @@ launched the agent (`scripts/run-triage-agent.py`), from the harness's own trans
                "script": {"path": "scripts/triage-digest.py", "version": "1.1.0", "sha256": "...",
                           "repo_commit": "<40 hex>"}},
     "context": {"decided_at": "<finished_at>", "model": "claude-opus-5-5", "agent": "claude-code",
-                "skill_version": "1.3.0", "purpose": null}
+                "skill_version": "1.4.0", "purpose": null}
   }
 }
 ```
@@ -442,7 +452,7 @@ files before and at the approval, and the answers people give about them. Each e
 | kind | fields | written by |
 |---|---|---|
 | `validator_verdict` | `tool` (`validate-triage.py`), `code_commit`, `verdict` (pass, hold, error), `findings_sha256`, `findings` (check, level, message) | `validate-triage.py --emit-selection`, which `run-triage-agent.py` runs after every session it commits |
-| `person_answer` | `by` (name or the initials the person agreed to publish), `question_code`, `answer` (verbatim), `channel` (`conversation`) | before the plan, `scripts/record-person-answer.py` (section 2.2); after it, the runner, from a `skip`, `retry` or `release-held` request on a curated unit that carries `--question-code` and a named `--by`. Either way the answer is that person's words, verbatim, as they gave them in the conversation (the rule of `scripts/record-reading.py`) |
+| `person_answer` | `by` (name or the initials the person agreed to publish), `question_code`, `answer` (verbatim), `channel` (`conversation`), `acquisition_acceptance` (required for acquisition questions only: exact displayed unit mapping, question hash, acceptance/rejection and mapping SHA-256) | before the plan, `scripts/record-person-answer.py` (section 2.2); after it, the runner, from a `skip`, `retry` or `release-held` request on a curated unit that carries `--question-code` and a named `--by`. Either way the answer is that person's words, verbatim, as they gave them in the conversation (the rule of `scripts/record-reading.py`) |
 | `revision` | `supersedes`, `new_decision_id`, `cause` (`{kind, seq}` of a `person_answer`, a ledger `header_reconciliation` or a `validator_verdict`) | `run-triage-agent.py --revise <unit_id>=<seq>`, after it commits the revised payload and its record; never the agent |
 | `digest_approval` | `manifest_digest`, `approval_id`, `by` (copied from the ledger's `manifest_approved`) | `campaign-runner.py approve`, one entry per decision the approved manifest covers (the children of one triage share it) |
 
@@ -554,7 +564,8 @@ accession), `L-CAUSE` (the cause is not an entry of its kind at that `seq`: a `p
 ledger `header_reconciliation` line of that `seq` about the revised unit or one of its children), `L-FLAG` (the
 blocking flag dropped without a named person's answer to its code, read as `validate-triage.py` `T-REVISION` reads
 it), `D-CHAIN` (a ledger line that does not parse, counts out of order, does not chain or has no standing),
-`D-ENTRY` (a ledger kind the export does not write), `D-PATH` (a ledger line holding an absolute path),
+`L-ACQUISITION` (a per-input acquisition decision lacks its exact ancestral question, named-person answer
+or answer-caused revision), `D-ENTRY` (a ledger kind the export does not write), `D-PATH` (a ledger line holding an absolute path),
 `D-TRIAGE` (a `triage_recorded` whose `triage_sha256` is no payload's, or whose `triage_relative_path` names a
 file that does not hash to it) and `D-HEAD`. A `triage_validated` with a null head (the log was empty at the plan)
 passes. Exit status 0 nothing refused, 1 refused, 2 not readable.

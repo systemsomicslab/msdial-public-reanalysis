@@ -373,7 +373,7 @@ class DocumentTests(unittest.TestCase):
 
         codes = sorted(set(re.findall(r'"([LD]-[A-Z]+)"', source)))
         self.assertEqual(codes, ["D-CHAIN", "D-ENTRY", "D-HEAD", "D-PATH", "D-TRIAGE",
-                                 "L-CAUSE", "L-CHAIN", "L-ENTRY", "L-FLAG", "L-PAYLOAD"])
+                                 "L-ACQUISITION", "L-CAUSE", "L-CHAIN", "L-ENTRY", "L-FLAG", "L-PAYLOAD"])
         for code in codes:
             self.assertIn(f"`{code}`", section, code)
 

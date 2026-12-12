@@ -21,6 +21,10 @@ highest revision); --decision-id, when given, must be that payload's sha256, so 
 is never recorded against a payload that changed since. A needs_person unit stays needs_person: the answer lets a
 revision (run-triage-agent.py --revise <unit_id>=<seq>) make it ready.
 
+For acquisition_unresolved, --decision-id is required along with --accept-unit (the entire displayed
+file/type mapping) or --reject-all-shown. The entry stores that mapping and its SHA-256 separately
+from the person's verbatim answer. Partial acceptance requires a revised question and new confirmation.
+
 Exit status: 0 shown or recorded; 2 refused (nothing written); 3 the triage directory is not usable.
 """
 
@@ -53,6 +57,8 @@ CHANNEL = curated.PERSON_ANSWER_CHANNEL
 def questions(payload: dict[str, Any]) -> dict[str, str]:
     """{question code: what it asks} for the payload: its blocking flags, its needs_person questions, and
     inferred_low_confidence when a ready unit keeps a file inferred at low confidence."""
+    from campaign.person_acquisition import validate_questions
+    validate_questions(payload)
     out: dict[str, str] = {}
     for flag in payload.get("flags") or []:
         if isinstance(flag, dict) and flag.get("code") in validator.BLOCKING_FLAGS:
@@ -60,6 +66,9 @@ def questions(payload: dict[str, Any]) -> dict[str, str]:
     for question in payload.get("needs_person") or []:
         if isinstance(question, dict) and question.get("code"):
             out[str(question["code"])] = str(question.get("question") or "a question for a person")
+            proposals = question.get("person_decided_acquisition_by_input")
+            if isinstance(proposals, dict):
+                out[str(question["code"])] += "\nExact per-input proposal:\n" + json.dumps(proposals, indent=2, ensure_ascii=False)
     low = [str(item.get("member_path") or item.get("raw_file")) for item in
            [*(payload.get("rows") or []), *(payload.get("added_members") or [])]
            if isinstance(item, dict) and item.get("basis") == "inferred" and item.get("confidence") == "low"]
@@ -79,6 +88,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--by", help="the person who answered (a name or the initials they agreed to publish)")
     parser.add_argument("--answer", help="their answer, verbatim")
     parser.add_argument("--decision-id", help="the sha256 of the payload the person was shown")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--accept-unit", "--accept-all-shown", dest="accept_unit", action="store_true", help="person explicitly accepted the unit's entire file/type mapping as shown")
+    selection.add_argument("--reject-all-shown", action="store_true", help="person explicitly accepted none of the proposed files")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     triage_dir = args.triage_dir
@@ -96,11 +108,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{payload_path.name} is not readable JSON: {error}", file=sys.stderr)
         return 3
     decision_id = hashlib.sha256(data).hexdigest()
-    asked = questions(payload if isinstance(payload, dict) else {})
+    try:
+        asked = questions(payload if isinstance(payload, dict) else {})
+    except ValueError as error:
+        print(f"invalid person question: {error}; nothing was recorded", file=sys.stderr)
+        return 2
     shown = {"unit": args.unit, "payload": payload_path.name, "decision_id": decision_id,
              "status": payload.get("status") if isinstance(payload, dict) else None, "questions": asked}
     if not args.by:
-        if args.question_code or args.answer:
+        if args.question_code or args.answer or args.accept_unit or args.reject_all_shown:
             print("an answer is recorded only with --by naming the person who gave it; nothing was recorded",
                   file=sys.stderr)
             return 2
@@ -123,6 +139,18 @@ def main(argv: list[str] | None = None) -> int:
     _log, broken = validator.read_review_log(triage_dir)
     if broken:
         problems.append(f"{curated.REVIEW_LOG}'s chain does not hold ({broken[0]})")
+    acceptance = None
+    from campaign.person_acquisition import ACCEPTANCE_FIELD, QUESTION_CODE, make_acceptance
+    if args.question_code == QUESTION_CODE:
+        if not args.decision_id:
+            problems.append("Acquisition acceptance requires --decision-id of the exact question shown")
+        try:
+            acceptance = make_acceptance(payload, decision_id,
+                                         all_shown=args.accept_unit, reject_all=args.reject_all_shown)
+        except ValueError as error:
+            problems.append(str(error))
+    elif args.accept_unit or args.reject_all_shown:
+        problems.append("Acquisition acceptance flags apply only to acquisition_unresolved")
     if problems:
         for problem in problems:
             print(problem, file=sys.stderr)
@@ -131,7 +159,7 @@ def main(argv: list[str] | None = None) -> int:
     entry = curated.append_review_log(triage_dir, "person_answer", decision_id,
                                       datetime.now().astimezone().isoformat(timespec="seconds"),
                                       by=str(args.by).strip(), question_code=args.question_code, answer=args.answer,
-                                      channel=CHANNEL)
+                                      channel=CHANNEL, **({ACCEPTANCE_FIELD: acceptance} if acceptance is not None else {}))
     print(json.dumps(entry, indent=1, ensure_ascii=False) if args.json else
           f"recorded review log entry {entry['seq']}: {args.question_code} on {payload_path.name}")
     return 0

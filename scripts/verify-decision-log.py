@@ -211,7 +211,26 @@ def check_review_log(report: Report, accession: Accession, ledger: list[dict[str
                            "payload of this accession", index)
         if kind == "revision":
             _check_cause(report, accession, where, index, entry, by_seq, ledger)
+        if kind == "person_answer":
+            from campaign.person_acquisition import ACCEPTANCE_FIELD, QUESTION_CODE, accepted_inputs, question_proposals
+            if entry.get("question_code") == QUESTION_CODE or ACCEPTANCE_FIELD in entry:
+                try:
+                    if entry.get("question_code") != QUESTION_CODE:
+                        raise ValueError("Acquisition acceptance belongs only to acquisition_unresolved")
+                    question = accession.payloads.get(entry.get("decision_id"))
+                    if question is None or not isinstance(question[1], dict):
+                        raise ValueError("Acquisition answer has no original question payload")
+                    accepted_inputs(entry, str(entry["decision_id"]), question_proposals(question[1]))
+                except (ValueError, KeyError, TypeError) as error:
+                    report.add("error", "L-ACQUISITION", where, f"line {index}: {error}", index)
     _check_dropped_flags(report, accession, where, by_seq)
+    from campaign.person_acquisition import DECISIONS_FIELD, resolve_triage_request
+    for digest, (path, payload) in accession.payloads.items():
+        if isinstance(payload, dict) and DECISIONS_FIELD in payload:
+            try:
+                resolve_triage_request(payload, digest, accession.folder)
+            except (ValueError, OSError, KeyError, StopIteration) as error:
+                report.add("error", "L-ACQUISITION", where, f"{path.name}: {error}")
 
 
 def _unit_of(accession: Accession, decision_id: Any) -> str | None:

@@ -284,7 +284,7 @@ class SessionTests(WrapperCase):
             self.assertEqual(derivation["expander"]["sha256"], sha(self.code.files[rta.EXPANDER_PATH]))
             self.assertEqual(derivation["digest"]["path"], "inputs/digest.md")
             self.assertEqual(derivation["context"], {"decided_at": record["finished_at"], "model": "fake-model-1",
-                                                     "agent": "claude-code", "skill_version": "1.3.0", "purpose": None})
+                                                     "agent": "claude-code", "skill_version": "1.4.0", "purpose": None})
             document = json.loads(payload.read_bytes())
             self.assertEqual((document["decided_at"], document["derivation"]["spec_sha256"]),
                              (record["finished_at"], sha(spec.read_bytes())))
@@ -843,7 +843,7 @@ class PartTests(unittest.TestCase):
     def test_the_wrapper_reads_the_skills_allowed_tools(self) -> None:
         code = rta.CodeSnapshot("c" * 40, (ROOT / rta.SKILL_PATH).read_bytes(), b"")
         self.assertEqual(code.allowed_tools, ALLOWED)
-        self.assertEqual(code.skill_version, "1.3.0")
+        self.assertEqual(code.skill_version, "1.4.0")
 
 
 if __name__ == "__main__":
