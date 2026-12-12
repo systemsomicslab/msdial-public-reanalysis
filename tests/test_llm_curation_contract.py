@@ -39,10 +39,10 @@ LEDGER_KINDS = (
     "curated_selection_applied", "header_reconciliation", "cross_unit_verdict", "terminal_refusal", "person_answer",
     "download_only_planned", "download_only_kept", "polarity_split_planned",
 )
-# The review log's kinds and fields (scripts/campaign/curated.py REVIEW_LOG_KINDS at runner #60 64f7983).
+# The review log's kinds and fields, including explicit acquisition consent from #70.
 REVIEW_LOG_KINDS = {
     "validator_verdict": ("tool", "code_commit", "verdict", "findings_sha256", "findings"),
-    "person_answer": ("by", "question_code", "answer", "channel"),
+    "person_answer": ("by", "question_code", "answer", "channel", "acquisition_acceptance"),
     "revision": ("supersedes", "new_decision_id", "cause"),
     "digest_approval": ("manifest_digest", "approval_id", "by"),
 }
