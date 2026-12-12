@@ -35,7 +35,9 @@ class PersonAcquisitionWrapperTests(WrapperCase):
         answer = curated.append_review_log(folder, "person_answer", digest(question.read_bytes()),
                                            "2026-12-11T00:00:00Z", by="Synthetic wrapper tester (not the author)",
                                            question_code="acquisition_unresolved", channel="conversation",
-                                           answer="SYNTHETIC TEST ONLY: accept the listed input as DDA.")
+                                           answer="SYNTHETIC TEST ONLY: accept the listed input as DDA.",
+                                           acquisition_acceptance=person.make_acceptance(
+                                               json.loads(question.read_bytes()), digest(question.read_bytes()), all_shown=True))
         unit.update(status="ready", needs_person=[])
         unit[person.DECISIONS_FIELD] = {
             key: {**item, "person_answer": {"seq": answer["seq"], "entry_sha256": digest(canonical(answer))}}

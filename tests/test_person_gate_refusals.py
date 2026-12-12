@@ -7,8 +7,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 import test_verify_inputs_and_acquisition as acq
+from campaign import person_acquisition as person
+from person_acquisition_fixture import evidence
 
 RULE = "header_unknown_decided_by_person_2026_12_11"
 REQUEST = "person_decided_acquisition_request"
@@ -27,36 +32,31 @@ class PersonGateRefusalTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.unit = acq.Unit(self.temp.name)
         path = self.unit.inputs(["folder/S0.mzML"])[0]
-        answer = {
-            "seq": 1, "kind": "person_answer", "decision_id": "b" * 64,
-            "question_code": "acquisition_unresolved", "channel": "conversation",
-            "by": "Synthetic gate tester (not the author)",
-            "answer": "SYNTHETIC TEST ONLY: accept this exact input as DDA.",
-        }
-        decision = {
-            "member_path": "folder/S0.mzML", "acquisition_type": "DDA",
-            "question_decision_id": answer["decision_id"],
-            "person_answer": {"seq": 1, "entry_sha256": digest(answer), "entry": answer},
-        }
-        request = {
-            "rule": RULE, "key_basis": "path_relative_to_input_directory",
-            "triage_sha256": "a" * 64, "review_log_head_sha256": "c" * 64,
-            "by_input": {KEY: copy.deepcopy(decision)},
-        }
         disposition = acq._disposition([])
-        disposition.update({REQUEST: request, RESULT: {
-            "rule": RULE, "key_basis": request["key_basis"],
-            "by_input": {KEY: copy.deepcopy(decision)}, "refused": [],
-        }})
         record = acq._record(
             path, "Unknown", "DDA", outcome="ok", console_acquisition_basis="person_answer",
             header_console_acquisition_type=None,
-            person_acquisition_decision={"rule": RULE, "input_key": KEY, **copy.deepcopy(decision)},
         )
         self.unit.preflight([record])
         self.unit.manifest["campaign_disposition"] = disposition
+        self.set_scope("DDA")
         self.baseline = copy.deepcopy(self.unit.manifest)
         self.reset()
+
+    def set_scope(self, kind):
+        folder = self.unit.root / f"evidence-{kind}"
+        triage, sha = evidence(folder, {KEY: {"member_path": "folder/S0.mzML", "acquisition_type": kind}})
+        request = person.resolve_triage_request(triage, sha, folder)
+        decision = request["by_input"][KEY]
+        self.disposition.update({REQUEST: request, RESULT: {
+            "rule": RULE, "key_basis": request["key_basis"], "by_input": copy.deepcopy(request["by_input"]), "refused": []}})
+        self.unit.manifest["project"]["repository_metadata"] = {"curated_selection": {
+            "path": str(folder / "unit-synthetic.r1.json"), "triage_sha256": sha,
+            REQUEST: copy.deepcopy(request), "rows_kept": triage["rows"]}}
+        self.record.update(console_acquisition_type=kind, person_acquisition_decision={
+            "rule": RULE, "input_key": KEY, **copy.deepcopy(decision), "ms2_evidence": "has_ms2"})
+        if hasattr(self, "rows"):
+            self.rows[0]["acquisition_type"] = kind
 
     def reset(self):
         self.unit.manifest = copy.deepcopy(self.baseline)
@@ -86,16 +86,68 @@ class PersonGateRefusalTests(unittest.TestCase):
         for kind in ("DDA", "SWATH", "AIF"):
             with self.subTest(kind=kind):
                 self.reset()
-                self.rows[0]["acquisition_type"] = kind
-                self.record["console_acquisition_type"] = kind
-                self.record["person_acquisition_decision"]["acquisition_type"] = kind
-                for field in (REQUEST, RESULT):
-                    self.disposition[field]["by_input"][KEY]["acquisition_type"] = kind
+                self.set_scope(kind)
                 check = self.check()
                 self.assertEqual(acq.verifier.WARN, check.status, check.detail)
                 self.assertIn(RULE, check.detail)
-                self.assertIn("Synthetic gate tester", check.detail)
+                self.assertIn("Synthetic test reviewer", check.detail)
                 self.assertEqual({"person_answer": 1}, check.evidence["sources"])
+
+    def test_run_triage_hash_must_match_request(self):
+        self.unit.manifest["project"]["repository_metadata"]["curated_selection"]["triage_sha256"] = "0" * 64
+        self.refused()
+
+    def test_self_consistent_rewritten_request_is_not_independent_evidence(self):
+        request = self.disposition[REQUEST]
+        ref = request["by_input"][KEY]["person_answer"]
+        ref["entry"]["answer"] = "Consistently rewritten embedded answer"
+        ref["entry_sha256"] = digest(ref["entry"])
+        self.disposition[RESULT]["by_input"] = copy.deepcopy(request["by_input"])
+        self.record["person_acquisition_decision"].update(copy.deepcopy(request["by_input"][KEY]))
+        self.unit.manifest["project"]["repository_metadata"]["curated_selection"][REQUEST] = copy.deepcopy(request)
+        self.refused()
+
+    def test_missing_original_evidence_holds_instead_of_warn(self):
+        folder = self.unit.root / "evidence-DDA"
+        (folder / "review-log.jsonl").unlink()
+        check = self.check()
+        self.assertEqual(acq.verifier.NOT_EVALUABLE, check.status, check.detail)
+        self.assertTrue(check.blocks_run)
+
+    def test_runner_copy_uses_original_evidence_directory(self):
+        block = self.unit.manifest["project"]["repository_metadata"]["curated_selection"]
+        original = Path(block["path"])
+        copied = self.unit.root / "runner-copy.json"
+        copied.write_bytes(original.read_bytes())
+        block.update(path=str(copied), triage_record={"path": str(original.with_suffix(".record.json"))})
+        self.assertEqual(acq.verifier.WARN, self.check().status)
+
+    def test_changed_source_payload_fails_even_with_intact_frozen_request(self):
+        path = Path(self.unit.manifest["project"]["repository_metadata"]["curated_selection"]["path"])
+        path.write_bytes(path.read_bytes() + b" ")
+        self.refused()
+
+    def test_legacy_ms_levels_proof_does_not_rewrite_header(self):
+        self.record.pop("has_ms2")
+        self.record["ms_levels"] = [1, 2]
+        self.record["person_acquisition_decision"]["ms2_evidence"] = "ms_levels"
+        self.assertEqual(acq.verifier.WARN, self.check().status)
+        self.assertNotIn("has_ms2", self.record)
+
+    def test_split_child_rechecks_full_original_answer_then_filters_its_members(self):
+        folder = self.unit.root / "evidence-child"
+        triage, sha = evidence(folder, {
+            KEY: {"member_path": "folder/S0.mzML", "acquisition_type": "DDA"},
+            "sibling/s1.mzml": {"member_path": "sibling/S1.mzML", "acquisition_type": "SWATH"}})
+        full = person.resolve_triage_request(triage, sha, folder)
+        request = person.request_for_members(full, ["folder/S0.mzML"])
+        self.disposition[REQUEST] = request
+        self.disposition[RESULT]["by_input"] = copy.deepcopy(request["by_input"])
+        self.record["person_acquisition_decision"].update(copy.deepcopy(request["by_input"][KEY]))
+        self.unit.manifest["project"]["repository_metadata"]["curated_selection"] = {
+            "path": str(folder / "unit-synthetic.r1.json"), "triage_sha256": sha, REQUEST: copy.deepcopy(request),
+            "rows_kept": [triage["rows"][0]]}
+        self.assertEqual(acq.verifier.WARN, self.check().status)
 
     def test_missing_or_null_console_type_cannot_enter_the_legacy_path(self):
         for binding in (True, False):
@@ -127,11 +179,13 @@ class PersonGateRefusalTests(unittest.TestCase):
                 with self.subTest(value=value, legacy=legacy):
                     self.reset()
                     self.record["has_ms2"] = value
+                    self.record["ms_levels"] = [1]
                     if legacy:
                         self.record.pop("console_acquisition_type")
                     self.refused()
         self.reset()
         self.record.pop("has_ms2")
+        self.record["ms_levels"] = [1]
         self.refused()
 
     def test_claimed_input_requires_person_basis_even_on_a_legacy_record(self):
@@ -209,12 +263,9 @@ class PersonGateRefusalTests(unittest.TestCase):
         for case in ("valid", "processing_basis", "console", "energies"):
             with self.subTest(case=case):
                 self.reset()
-                self.rows[0]["acquisition_type"] = "AIF"
+                self.set_scope("AIF")
                 self.record.update(console_acquisition_type="AIF", ms2_collision_energies=[10.0, 20.0],
                                    console_processing_basis=acq.verifier.AIF_MULTI_CE_BASIS)
-                self.record["person_acquisition_decision"]["acquisition_type"] = "AIF"
-                for field in (REQUEST, RESULT):
-                    self.disposition[field]["by_input"][KEY]["acquisition_type"] = "AIF"
                 self.disposition["aif_multi_ce_run"] = {
                     "rule": acq.verifier.AIF_MULTI_CE_RULE, "collision_energies": [10.0, 20.0],
                 }

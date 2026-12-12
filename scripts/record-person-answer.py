@@ -27,6 +27,10 @@ highest revision); --decision-id, when given, must be that payload's sha256, so 
 is never recorded against a payload that changed since. A needs_person unit stays needs_person: the answer lets a
 revision (run-triage-agent.py --revise <unit_id>=<seq>) make it ready.
 
+For acquisition_unresolved, --decision-id is required along with --accept-unit (the entire displayed
+file/type mapping) or --reject-all-shown. The entry stores that mapping and its SHA-256 separately
+from the person's verbatim answer. Partial acceptance requires a revised question and new confirmation.
+
 Exit status: 0 shown or recorded; 2 refused (nothing written); 3 the triage directory is not usable.
 """
 
@@ -93,6 +97,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--decision-id", help="the sha256 of the payload the person was shown")
     parser.add_argument("--ledger", type=Path, help="read-only ledger holding the cited header disagreement")
     parser.add_argument("--header-event", type=int, help="the header_reconciliation event seq in --ledger")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--accept-unit", "--accept-all-shown", dest="accept_unit", action="store_true", help="person explicitly accepted the unit's entire file/type mapping as shown")
+    selection.add_argument("--reject-all-shown", action="store_true", help="person explicitly accepted none of the proposed files")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     triage_dir = args.triage_dir
@@ -143,7 +150,7 @@ def main(argv: list[str] | None = None) -> int:
     if header_event is not None:
         shown["header_event"] = header_event
     if not args.by:
-        if args.answer or (args.question_code and header_event is None):
+        if args.answer or (args.question_code and header_event is None) or args.accept_unit or args.reject_all_shown:
             print("an answer is recorded only with --by naming the person who gave it; nothing was recorded",
                   file=sys.stderr)
             return 2
@@ -166,6 +173,18 @@ def main(argv: list[str] | None = None) -> int:
     _log, broken = validator.read_review_log(triage_dir)
     if broken:
         problems.append(f"{curated.REVIEW_LOG}'s chain does not hold ({broken[0]})")
+    acceptance = None
+    from campaign.person_acquisition import ACCEPTANCE_FIELD, QUESTION_CODE, make_acceptance
+    if args.question_code == QUESTION_CODE:
+        if not args.decision_id:
+            problems.append("Acquisition acceptance requires --decision-id of the exact question shown")
+        try:
+            acceptance = make_acceptance(payload, decision_id,
+                                         all_shown=args.accept_unit, reject_all=args.reject_all_shown)
+        except ValueError as error:
+            problems.append(str(error))
+    elif args.accept_unit or args.reject_all_shown:
+        problems.append("Acquisition acceptance flags apply only to acquisition_unresolved")
     if problems:
         for problem in problems:
             print(problem, file=sys.stderr)
@@ -174,7 +193,8 @@ def main(argv: list[str] | None = None) -> int:
     entry = curated.append_review_log(triage_dir, "person_answer", decision_id,
                                       datetime.now().astimezone().isoformat(timespec="seconds"),
                                       by=str(args.by).strip(), question_code=args.question_code, answer=args.answer,
-                                      channel=CHANNEL, **({"header_event": header_event} if header_event is not None else {}))
+                                      channel=CHANNEL, **({"header_event": header_event} if header_event is not None else {}),
+                                      **({ACCEPTANCE_FIELD: acceptance} if acceptance is not None else {}))
     print(json.dumps(entry, indent=1, ensure_ascii=False) if args.json else
           f"recorded review log entry {entry['seq']}: {args.question_code} on {payload_path.name}")
     return 0
