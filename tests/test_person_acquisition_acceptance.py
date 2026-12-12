@@ -76,6 +76,34 @@ class AcceptanceTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     person.accepted_inputs({person.ACCEPTANCE_FIELD: changed}, self.question_sha, self.proposals)
 
+    def test_newer_unit_refusal_supersedes_old_approval(self):
+        log = self.root / "review-log.jsonl"
+        lines = log.read_bytes().splitlines()
+        question = copy.deepcopy(self.question)
+        question["rationale"] = "Synthetic follow-up question"
+        new_question_bytes = canonical(question)
+        new_question_sha = digest(new_question_bytes)
+        (self.root / "unit-synthetic.r2.json").write_bytes(new_question_bytes)
+        revision = {"seq": 3, "kind": "revision", "decision_id": self.sha, "supersedes": self.sha,
+                    "new_decision_id": new_question_sha, "prev_sha256": digest(lines[-1])}
+        refusal = {"seq": 4, "kind": "person_answer", "decision_id": new_question_sha,
+                   "question_code": person.QUESTION_CODE, "channel": "conversation", "by": "Synthetic test only",
+                   "answer": "SYNTHETIC ONLY: reject this unit", "prev_sha256": digest(canonical(revision)),
+                   person.ACCEPTANCE_FIELD: person.make_acceptance(question, new_question_sha, reject_all=True)}
+        changed = copy.deepcopy(self.ready)
+        changed["rationale"] = "Agent incorrectly retained an old approval after refusal"
+        changed_bytes = canonical(changed)
+        changed_sha = digest(changed_bytes)
+        (self.root / "unit-synthetic.r3.json").write_bytes(changed_bytes)
+        latest = {"seq": 5, "kind": "revision", "decision_id": new_question_sha, "supersedes": new_question_sha,
+                  "new_decision_id": changed_sha, "cause": {"kind": "person_answer", "seq": 4},
+                  "prev_sha256": digest(canonical(refusal))}
+        log.write_bytes(b"\n".join([*lines, canonical(revision), canonical(refusal), canonical(latest)]) + b"\n")
+        for triage, sha in ((changed, changed_sha), (self.ready, self.sha)):
+            with self.subTest(sha=sha):
+                with self.assertRaisesRegex(ValueError, "newer acquisition answer"):
+                    person.resolve_triage_request(triage, sha, self.root)
+
     def test_cli_requires_exact_question_and_unit_decision_without_writing(self):
         script = Path(__file__).resolve().parents[1] / "scripts" / "record-person-answer.py"
         spec = importlib.util.spec_from_file_location("test_record_acquisition_answer", script)

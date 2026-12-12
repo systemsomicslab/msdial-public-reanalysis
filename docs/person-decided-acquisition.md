@@ -62,6 +62,8 @@ The binding checks require the actual hash-chained log, the ancestral question p
 caused by the cited answer. The revision's decided mapping must equal the explicitly accepted mapping
 exactly; neither additions nor silent removals are allowed. Changing a file, type, answer, question or payload requires new matching
 evidence. Existing independent Class and manifest approvals still apply.
+A newer acquisition answer for the same unit supersedes old consent, including an explicit rejection;
+retaining an earlier accepted reference cannot revive it. Answers about other units remain unrelated.
 
 Planning freezes the resolved `person_decided_acquisition_request` inside `curated_selection`, including
 the current triage hash, stable log prefix through its revision, question decision ID, full answer
@@ -99,6 +101,8 @@ Unreadable original evidence is **NOT_EVALUABLE and blocks the run**, not a WARN
 It is **WARN, never PASS** when verified, naming the rule and answer. Typed headers (even the same type), a different
 type, missing binding decision, or missing MS2 FAIL. An independently retained typed extractor header
 also refuses the exception. Default B2 and typed-header comparisons otherwise remain unchanged.
+An independently retained extractor record denying MS2 also refuses a person-decided row, even when
+the manifest's summarized record claims MS2 is present.
 
 Schema, implementation and synthetic tests are released as code. Actual person answers, local input
 paths, retained repository metadata and scratch evidence are not public PR content.
