@@ -1788,6 +1788,9 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
         if used:
             raise WrapperError(f"review log entry {seq} already caused a revision of {unit} (entry {used[0].get('seq')}); "
                                "one cause revises once")
+        if cause.get("kind") == "validator_verdict" and cause.get("verdict") == "pass":
+            raise WrapperError(f"review log entry {seq} is a passing validator verdict; a revision requires "
+                               "the findings that made a payload an error or a hold, or a person's answer")
         number = _revision_number(path) + 1
         if (triage_dir / f"{unit}.r{number}.json").exists():
             raise WrapperError(f"{unit}.r{number}.json exists already")

@@ -238,6 +238,9 @@ def _check_cause(report: Report, accession: Accession, where: str, index: int, e
         if cited is None or cited.get("kind") != kind:
             report.add("error", "L-CAUSE", where, f"line {index} (revision) names as its cause the {kind} at seq {seq}, "
                        f"and the review log holds no {kind} there", index)
+        elif kind == "validator_verdict" and cited.get("verdict") == "pass":
+            report.add("error", "L-CAUSE", where, f"line {index} (revision) cites a passing validator verdict "
+                       f"at seq {seq}; it contains no error or hold to settle", index)
         elif not isinstance(seq, int) or seq >= index:
             report.add("error", "L-CAUSE", where, f"line {index} (revision) names as its cause the {kind} at seq {seq}, "
                        "which comes after it", index)
