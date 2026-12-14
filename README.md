@@ -699,7 +699,7 @@ no campaign, no approval, no unit), `approve` then refused the campaign as
 already approved, and the scheduled task's `run` made the file again at every
 restart. Every other command (`run`, `verify-env`, `status`, `export`,
 `pause`, `resume`, `skip`, `retry`, `release-held`, `recheck-held`,
-`revoke`) now reads the ledger's state without opening it: where there is no
+`regate`, `revoke`) now reads the ledger's state without opening it: where there is no
 ledger, or only an empty one, it says the campaign has no approval yet and to
 approve it first, and exits with code 2, creating and writing nothing (`run`
 before it takes the campaign, locks the Catalog or starts a backend). `approve`
@@ -709,6 +709,10 @@ so), and `plan` does not refuse one; both still refuse a ledger that holds a
 campaign, an approval or a unit, or that cannot be read. Should `approve` meet
 an error, it reads the ledger again before it says nothing was recorded: an
 approval already committed keeps its `campaign-authorization.json`.
+
+To evaluate named `done` units with a corrected gate without rerunning them,
+see [Append-only Re-gate](docs/regate.md). This appends verdicts from a named
+code commit; it does not update terminal reasons or Catalog run records.
 
 A unit Interactive excludes at its download is excluded, not failed (the
 contract of 2026-10-15). Where every declared analysis input a download lacks is

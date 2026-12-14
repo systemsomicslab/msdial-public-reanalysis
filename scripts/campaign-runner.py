@@ -62,6 +62,10 @@ THE ORDER OF USE
         approval, reopening, curated selection, header reconciliation, cross-unit and terminal refusal events, each
         with its standing (source fact, model inference, deterministic check, accepted decision, person answer),
         append only and hash chained; refused, writing nothing, where the file on disk is not a prefix of it.
+    python scripts/campaign-runner.py regate --campaign ID --unit KEY [--unit KEY ...] --gate-commit COMMIT
+        run only the named commit's gate on explicitly named done units, append a verdict and per-unit
+        campaign-record supplement, and leave every old verdict, terminal reason and Catalog run record unchanged.
+        See docs/regate.md. This never runs or resumes the campaign.
 
 THE WORKSPACE ROOT IS NAMED, NEVER ASSUMED (2026-10-24). Every command takes it from --workspace-root (an option
 before the command), else from the environment variable MSDIAL_REPOSITORY_WORKSPACE_ROOT, and where neither names
@@ -1091,6 +1095,21 @@ def command_recheck_held(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def command_regate(args: argparse.Namespace) -> int:
+    """Append a new done-unit verdict from committed gate bytes; never resume or change a terminal record."""
+    from campaign import regate
+
+    regate._component(args.campaign)
+    path = _approved_ledger(args)
+    with regate.gate_snapshot(args.gate_repo, args.gate_commit) as (script, commit):
+        from campaign.ledger import Ledger
+        with Ledger(path) as book:
+            results = regate.record(book, args.unit, workspace_root=args.workspace_root, script=script,
+                                    gate_commit=commit, now=_now(), timeout=args.timeout)
+    _print({"reason": "regate", "terminal_updated": False, "catalog_updated": False, "units": results})
+    return EXIT_OK
+
+
 def command_revoke(args: argparse.Namespace) -> int:
     from campaign import ports
 
@@ -1408,6 +1427,16 @@ def parser() -> argparse.ArgumentParser:
     recheck.add_argument("--reason", default="operator recheck of a held unit")
     recheck.add_argument("--by", default="")
     recheck.set_defaults(handler=command_recheck_held)
+
+    regate = commands.add_parser("regate", help="append a named done unit's verdict from a named gate commit; "
+                                "never run/resume the campaign or update terminal/Catalog records")
+    regate.add_argument("--campaign", required=True)
+    regate.add_argument("--unit", action="append", required=True, help="exact done unit key (repeatable); never all")
+    regate.add_argument("--gate-commit", required=True, help="named code commit to export and execute, not working bytes")
+    regate.add_argument("--gate-repo", type=Path, default=Path(__file__).resolve().parents[1],
+                        help="Git repository containing the named gate commit (default: this code repository)")
+    regate.add_argument("--timeout", type=float, default=1200.0, help="per-unit gate timeout, seconds")
+    regate.set_defaults(handler=command_regate)
 
     revoke = commands.add_parser("revoke", help="revoke the campaign's approval")
     revoke.add_argument("--campaign", required=True)

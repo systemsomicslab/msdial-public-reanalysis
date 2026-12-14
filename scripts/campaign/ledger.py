@@ -1106,6 +1106,30 @@ class Ledger:
             )
         return [dict(row) for row in rows]
 
+    def append_regate(self, unit_key: str, verdict: dict[str, Any], *, now: str, workspace: str,
+                      record_path: str, record_sha256: str) -> int:
+        """Append a final verdict and its reason/bound supplement, never a terminal transition.
+
+        Uses the existing schema even on historical campaigns; no migration or live execution approval
+        is implied. A concurrent invalidation/workspace change refuses the append.
+        """
+        with self.transaction() as db:
+            row = db.execute("SELECT state, workspace FROM unit WHERE unit_key = ?", (unit_key,)).fetchone()
+            if row is None or row["state"] != "done" or row["workspace"] != workspace:
+                raise LedgerError(f"Re-gate refuses {unit_key}: it is no longer done in the selected workspace.")
+            if db.execute("SELECT pid FROM runner WHERE id = 1").fetchone()[0]:
+                raise LedgerError("A campaign runner claimed the ledger during re-gate.")
+            self._insert_gate(db, unit_key, "final", verdict, now=now)
+            verdict_id = int(db.execute("SELECT last_insert_rowid()").fetchone()[0])
+            db.execute("INSERT INTO campaign_event(at, kind, unit_key, detail_json) VALUES (?, 'regate', ?, ?)",
+                       (now, unit_key, _json({"reason": "regate", "verdict_id": verdict_id,
+                                             "gate_commit": verdict["gate_commit"],
+                                             "report_path": verdict.get("report_path"),
+                                             "report_sha256": verdict.get("report_sha256"),
+                                             "record_path": record_path, "record_sha256": record_sha256,
+                                             "terminal_updated": False, "catalog_updated": False})))
+        return verdict_id
+
     def disk_event(self, action: str, now: str, **values: Any) -> None:
         with self.transaction() as db:
             db.execute(
