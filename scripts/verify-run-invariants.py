@@ -6035,9 +6035,16 @@ def _person_acquisition_mapping(record: dict, value: str, dispositions: list[dic
         acquisition = decision["acquisition_type"]
         if acquisition == "AIF" and value == "SWATH":
             energies, why = _aif_as_swath_energies(disposition.get(AIF_AS_SWATH_FIELD))
-            if (energies is None or record.get("console_processing_basis") != AIF_AS_SWATH_BASIS
-                    or _energy_set(record.get("ms2_collision_energies")) != _energy_set(energies)):
-                raise ValueError("person-decided AIF requires the single-CE SWATH rule and matching energy: " + why)
+            if energies is None:
+                raise ValueError("person-decided AIF requires the single-CE SWATH rule: " + why)
+            if record.get("console_processing_basis") != AIF_AS_SWATH_BASIS:
+                raise ValueError(f"person-decided AIF processing basis must be {AIF_AS_SWATH_BASIS!r}, "
+                                 f"not {record.get('console_processing_basis')!r}")
+            actual = _energy_set(record.get("ms2_collision_energies"))
+            expected = _energy_set(energies)
+            if actual != expected:
+                raise ValueError(f"person-decided AIF collision-energy sets differ: per-file {actual}, "
+                                 f"binding single-CE SWATH rule {expected}")
         elif acquisition == "AIF" and value == "AIF":
             if (not isinstance(disposition.get(AIF_MULTI_CE_FIELD), dict)
                     or record.get("console_processing_basis") != AIF_MULTI_CE_BASIS):

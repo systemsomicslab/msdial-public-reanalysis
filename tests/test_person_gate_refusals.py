@@ -122,6 +122,14 @@ class PersonGateRefusalTests(unittest.TestCase):
                     self.assertIn(acq.verifier.AIF_AS_SWATH_RULE, check.detail)
                     self.assertEqual("AIF", self.record["person_acquisition_decision"]["acquisition_type"])
                     self.assertEqual("Unknown", self.record["acquisition_mode"])
+                elif case == "basis_missing":
+                    self.assertIn("processing basis", check.detail)
+                    self.assertIn(acq.verifier.AIF_AS_SWATH_BASIS, check.detail)
+                elif case in ("energy_missing", "energy_wrong", "multiple_energies"):
+                    self.assertIn("collision-energy sets differ: per-file", check.detail)
+                    self.assertIn("binding single-CE SWATH rule", check.detail)
+                elif case in ("rule_missing", "rule_wrong"):
+                    self.assertIn("requires the single-CE SWATH rule:", check.detail)
 
     def test_run_triage_hash_must_match_request(self):
         self.unit.manifest["project"]["repository_metadata"]["curated_selection"]["triage_sha256"] = "0" * 64

@@ -72,6 +72,13 @@ Logical children receive only decisions for their kept members, with the same or
 Interactive recomputes it from the original decision-record directory and compares it to the approved
 plan; there is no new free-standing execution override or MCP argument.
 
+Planning and approval require the pinned Interactive's code capability
+`campaign_person_decided_acquisition` whenever a unit freezes this request.
+The pin records `person_decided_acquisition: true` only when the loaded
+`repository_reanalysis.PERSON_DECIDED_ACQUISITION_CAPABILITY` marker matches exactly.
+`verify-env` checks the same capability against the loaded module. A release number
+alone is not sufficient; campaigns without a frozen person request do not require it.
+
 ## Disposition and gate
 
 Rule: `header_unknown_decided_by_person_2026_12_11`. Basis: `person_answer`.
@@ -80,8 +87,10 @@ Interactive refuses an unapproved/unsupported/missing answer, input outside the 
 already typed header, or MS2 not confirmed. Input lineage must bind the selected member; a relative input
 cannot borrow another kept member's evidence. Polarity split assignments carry the same person-decision
 evidence as ordinary assignments. Under the binding disposition, each accepted input records
-the exact decision; the per-file record and `analysis_files.csv.acquisition_type` carry the decided
-Console type. Original header fields remain unchanged; MS2 proof is recorded separately as
+the exact decision; the per-file record's `acquisition_type` carries the person's acquired type
+(AIF for a person-decided AIF input), while `console_acquisition_type` and
+`analysis_files.csv.acquisition_type` carry the processing type (SWATH for single-CE AIF).
+Original header fields remain unchanged; MS2 proof is recorded separately as
 `person_acquisition_decision.ms2_evidence` (`has_ms2` or `ms_levels`). Any per-input refusal holds the
 **whole unit**, with per-input reasons, rather than silently dropping that file and running the rest.
 
@@ -92,8 +101,7 @@ The person's acquired type stays AIF, `console_acquisition_basis` stays `person_
 single CE must support the SWATH processing type. Header co-members retain their baseline mapping.
 More than one CE over the unit, including mixed single/multi-CE files, retains #825, each file's CE
 set and the unchanged #106 rule/factor (`aif_ms2dec_amplitude_cutoff_v1`, default 0.5).
-DDA/SWATH headers are not reclassified by CE count. The native-AIF proposal is withdrawn; the prior
-attribution to a later author decision was incorrect. No Console build or pin changes are made here.
+DDA/SWATH headers are not reclassified by CE count. No Console build or pin changes are made here.
 
 ACQ-1 accepts the exception only if the read-Unknown, MS2-bearing per-file record and exact input/type
 match the binding disposition's request and applied result, including the same person-answer evidence.

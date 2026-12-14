@@ -2340,6 +2340,9 @@ def build_manifest(
     too_early = _cid_hcd_interactive_problem(pins, units)
     if too_early:
         raise PlanError(too_early)
+    unsupported_person_request = _person_acquisition_interactive_problem(pins, units)
+    if unsupported_person_request:
+        raise PlanError(unsupported_person_request)
     included_ids = {unit["unit_id"] for unit in units}
     objects = [item for item in download["objects"] if set(item.get("selected_consumer_unit_ids") or []) & included_ids]
     totals = _totals(selected + outside, excluded, units, used_groups, objects)
@@ -2658,6 +2661,20 @@ def _fragmentation_entry(reading: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def person_acquisition_required(units: Iterable[Mapping[str, Any]]) -> bool:
+    """A frozen request must never silently fall back to the raw-header-only policy."""
+    return any("person_decided_acquisition_request" in (unit.get("curated_selection") or {}) for unit in units)
+
+
+def _person_acquisition_interactive_problem(pins: Mapping[str, Any], units: Iterable[Mapping[str, Any]]) -> str:
+    if (person_acquisition_required(units)
+            and (pins.get("interactive") or {}).get("person_decided_acquisition") is not True):
+        return ("The manifest freezes a person_decided_acquisition_request, but the pinned Interactive does not "
+                "advertise campaign_person_decided_acquisition. Pin an Interactive that applies the request "
+                "and plan again; a release number alone does not establish this capability.")
+    return ""
+
+
 def _cid_hcd_interactive_problem(pins: Mapping[str, Any], units: Iterable[Mapping[str, Any]]) -> str:
     """Why the pinned Interactive cannot run a campaign under the CID/HCD-only rule, or "": every Interactive before
     CID_HCD_ONLY_INTERACTIVE runs the files a lease of 0.5.52 keeps out, and returns no polarity for a split part, so
@@ -2887,6 +2904,9 @@ def approval_problems(manifest: Mapping[str, Any], covers: Iterable[str]) -> lis
             f"{extractor.get('provenance_status') or 'unknown'}, pinned {extractor.get('pinned')})"
         )
     problems.extend(policy.pin_problems(manifest.get("pins") or {}))
+    person_problem = _person_acquisition_interactive_problem(manifest.get("pins") or {}, manifest.get("units") or [])
+    if person_problem:
+        problems.append(person_problem)
     curated_units = [unit for unit in manifest.get("units") or [] if unit.get("curated_selection")]
     version = _version(str((manifest.get("pins", {}).get("interactive") or {}).get("version") or ""))
     if curated_units and (not version or version < CURATED_SELECTION_INTERACTIVE):
