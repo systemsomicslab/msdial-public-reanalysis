@@ -2316,13 +2316,16 @@ def build_manifest(
             # Downloaded and kept, never run: no curated selection, the handoff's whole file list (2026-11-19).
             units[-1]["download_only"] = held[str(unit["unit_id"])]
         elif triage_dir is not None:
-            units[-1:] = _curated_units(units[-1], triaged.get(unit["unit_id"]) or [], campaign_id, replan, reopen)
+            units[-1:] = _curated_units(units[-1], triaged.get(unit["unit_id"]) or [], campaign_id, replan, reopen,
+                                        workspace_root=workspace_root, exclusions=excluded)
     for order_index, unit in enumerate(units):
         unit["order_index"] = order_index
     used_groups = []
     for group in group_order:
         item = groups[group]
         members = [unit.get("unit_key", unit["unit_id"]) for unit in units if unit["group_id"] == group]
+        if not members:
+            continue
         used_groups.append({
             "group_id": group,
             "unit_ids": members,
@@ -2566,6 +2569,7 @@ def _plan_from_triage(
 def _curated_units(
     unit: dict[str, Any], entries: Sequence[Mapping[str, Any]], campaign_id: str,
     replan: Mapping[str, Mapping[str, str]] | None, reopen: Mapping[str, Mapping[str, Any]] | None,
+    *, workspace_root: Path | None = None, exclusions: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """The campaign units one triaged Catalog unit becomes: itself, or one per child (<unit_id>-<child_key>), each
     with its curated_selection, its Class cut to the kept rows, and its workspace's name. A reopened unit's workspace
@@ -2577,9 +2581,25 @@ def _curated_units(
         split = entry["curated_selection"].get("polarity_split")
         key = (curated.polarity_split_key(str(unit["unit_id"]), split["ion_mode"]) if split
                else str(unit["unit_id"]) if child is None else f"{unit['unit_id']}-{child['child_key']}")
+        if key != str(unit["unit_id"]):
+            completed = next(((campaign, states[key]) for campaign, states in (replan or {}).items()
+                              if states.get(key) in NOT_REPLANNED), None)
+            if completed and not reopened:
+                campaign, state = completed
+                if exclusions is not None:
+                    exclusions.append({**_exclusion(unit, ["campaign_workspace"],
+                        detail=f"Child {key} was made by campaign {campaign}, where the unit is {state}"),
+                        "unit_key": key, "campaign_id": campaign})
+                continue
         item = copy.deepcopy(unit)
         item["unit_key"] = key
         item["workspace_name"] = f"{key}@{campaign_id}" if reopened else key
+        if key != str(unit["unit_id"]) and workspace_root is not None:
+            own = workspace_root / str(unit["repository"]) / str(unit["accession"]) / key
+            prior = campaign_of(own) if own.is_dir() else None
+            item.pop("replanned_from", None)
+            if prior:
+                item["replanned_from"] = {"campaign_id": prior, "state": (replan or {}).get(prior, {}).get(key)}
         # The name Interactive meets as workspace_unit_key at the download (a child's, a reopened unit's): one it would
         # refuse is refused here, before a person approves it (WS0 low, 2026-11-17).
         problem = curated.workspace_name_problem(item["workspace_name"], str(unit["unit_id"]))
@@ -2605,7 +2625,7 @@ def _curated_units(
         if reopened:
             prior = (item.get("replanned_from") or {}).get("campaign_id")
             item["reopened_from"] = {"campaign_id": prior,
-                                     "state": (replan or {}).get(prior or "", {}).get(str(unit["unit_id"])),
+                                     "state": (replan or {}).get(prior or "", {}).get(key),
                                      **dict(reopened)}
         out.append(item)
     return out
