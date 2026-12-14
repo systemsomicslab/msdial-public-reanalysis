@@ -271,6 +271,15 @@ about the current payload, after that person has answered in the conversation. A
 or low-confidence file was answered then passes. A `needs_person` unit stays `needs_person`: the answer is the
 cause of a revision (section 2.4) that makes it ready.
 
+For a ready payload that disagreed with a later header read, add `--ledger <ledger.sqlite> --header-event <seq>`.
+Only `triage_header_disagreement` can use this route: the event must be `header_reconciliation`, verdict `disagree`,
+reason `triage_header_disagreement`, for the payload's unit or one of its child or polarity keys (ignoring
+`@<campaign>`). The ledger may be from another campaign and is opened only with SQLite URI `mode=ro`. Without
+`--by`, these flags list the question and seq without writing. With `--question-code triage_header_disagreement`,
+`--by` and `--answer`, the appended answer also binds `header_event = {campaign_id, seq, sha256}`. The sha256 is of
+the complete `campaign_event` row encoded as sorted-key, compact UTF-8 JSON (`ensure_ascii=False`), so it can be
+recomputed; no private ledger path is recorded. Every other code still requires a question the payload raises.
+
 ### 2.3 Envelope: `msdial-llm-decision-record.v1` (`schemas/msdial-llm-decision-record.v1.json`)
 
 The model writes only the spec, and code expands it into the payloads. The envelope is written by the wrapper that
@@ -442,7 +451,7 @@ files before and at the approval, and the answers people give about them. Each e
 | kind | fields | written by |
 |---|---|---|
 | `validator_verdict` | `tool` (`validate-triage.py`), `code_commit`, `verdict` (pass, hold, error), `findings_sha256`, `findings` (check, level, message) | `validate-triage.py --emit-selection`, which `run-triage-agent.py` runs after every session it commits |
-| `person_answer` | `by` (name or the initials the person agreed to publish), `question_code`, `answer` (verbatim), `channel` (`conversation`) | before the plan, `scripts/record-person-answer.py` (section 2.2); after it, the runner, from a `skip`, `retry` or `release-held` request on a curated unit that carries `--question-code` and a named `--by`. Either way the answer is that person's words, verbatim, as they gave them in the conversation (the rule of `scripts/record-reading.py`) |
+| `person_answer` | `by` (name or the initials the person agreed to publish), `question_code`, `answer` (verbatim), `channel` (`conversation`); optional `header_event` (`{campaign_id, seq, sha256}`) | before the plan, `scripts/record-person-answer.py` (section 2.2); after it, the runner, from a `skip`, `retry` or `release-held` request on a curated unit that carries `--question-code` and a named `--by`. Either way the answer is that person's words, verbatim, as they gave them in the conversation (the rule of `scripts/record-reading.py`) |
 | `revision` | `supersedes`, `new_decision_id`, `cause` (`{kind, seq}` of a `person_answer`, a ledger `header_reconciliation` or a `validator_verdict`) | `run-triage-agent.py --revise <unit_id>=<seq>`, after it commits the revised payload and its record; never the agent |
 | `digest_approval` | `manifest_digest`, `approval_id`, `by` (copied from the ledger's `manifest_approved`) | `campaign-runner.py approve`, one entry per decision the approved manifest covers (the children of one triage share it) |
 

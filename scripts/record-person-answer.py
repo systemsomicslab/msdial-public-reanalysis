@@ -15,7 +15,13 @@ their words, verbatim. Without --by, nothing is recorded: the questions of the u
         --by "<name>" --answer "<their words>" [--decision-id <sha256>]
         appends one person_answer entry (channel conversation) through curated.append_review_log
 
-The question code must be one the payload raises: a blocking flag's code, a needs_person question's code, or
+For triage_header_disagreement only, --ledger <ledger.sqlite> --header-event <seq> can instead name a recorded
+header_reconciliation (disagree, reason triage_header_disagreement) for this unit or its child/polarity key.
+The ledger is opened mode=ro; the answer binds {campaign_id, seq, sha256}, never its private location. The hash
+is of the whole row (sorted-key compact UTF-8 JSON, ensure_ascii=False). These flags also work without --by
+to list the question and its event without recording anything, even across campaigns.
+
+Every other question code must be one the payload raises: a blocking flag's code, a needs_person question's code, or
 inferred_low_confidence when a kept file is inferred at low confidence. The entry names the current payload (its
 highest revision); --decision-id, when given, must be that payload's sha256, so an answer given about what was shown
 is never recorded against a payload that changed since. A needs_person unit stays needs_person: the answer lets a
@@ -40,6 +46,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 from campaign import curated  # noqa: E402
+from header_evidence import QUESTION, read_event  # noqa: E402
 
 _SPEC = importlib.util.spec_from_file_location("validate_triage_for_answers", SCRIPTS / "validate-triage.py")
 assert _SPEC and _SPEC.loader
@@ -79,6 +86,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--by", help="the person who answered (a name or the initials they agreed to publish)")
     parser.add_argument("--answer", help="their answer, verbatim")
     parser.add_argument("--decision-id", help="the sha256 of the payload the person was shown")
+    parser.add_argument("--ledger", type=Path, help="read-only ledger holding the cited header disagreement")
+    parser.add_argument("--header-event", type=int, help="the header_reconciliation event seq in --ledger")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
     triage_dir = args.triage_dir
@@ -97,10 +106,23 @@ def main(argv: list[str] | None = None) -> int:
         return 3
     decision_id = hashlib.sha256(data).hexdigest()
     asked = questions(payload if isinstance(payload, dict) else {})
+    header_event = None
+    if args.ledger is not None or args.header_event is not None:
+        if args.ledger is None or args.header_event is None or args.question_code not in (None, QUESTION):
+            print("--ledger and --header-event are used together, for triage_header_disagreement only", file=sys.stderr)
+            return 2
+        try:
+            header_event, _event, _detail = read_event(args.ledger, args.header_event, str(payload.get("unit_id") or args.unit))
+        except (OSError, ValueError) as error:
+            print(str(error), file=sys.stderr)
+            return 2
+        asked[QUESTION] = f"recorded header disagreement: {header_event['campaign_id']} event {header_event['seq']}"
     shown = {"unit": args.unit, "payload": payload_path.name, "decision_id": decision_id,
              "status": payload.get("status") if isinstance(payload, dict) else None, "questions": asked}
+    if header_event is not None:
+        shown["header_event"] = header_event
     if not args.by:
-        if args.question_code or args.answer:
+        if args.answer or (args.question_code and header_event is None):
             print("an answer is recorded only with --by naming the person who gave it; nothing was recorded",
                   file=sys.stderr)
             return 2
@@ -131,7 +153,7 @@ def main(argv: list[str] | None = None) -> int:
     entry = curated.append_review_log(triage_dir, "person_answer", decision_id,
                                       datetime.now().astimezone().isoformat(timespec="seconds"),
                                       by=str(args.by).strip(), question_code=args.question_code, answer=args.answer,
-                                      channel=CHANNEL)
+                                      channel=CHANNEL, **({"header_event": header_event} if header_event is not None else {}))
     print(json.dumps(entry, indent=1, ensure_ascii=False) if args.json else
           f"recorded review log entry {entry['seq']}: {args.question_code} on {payload_path.name}")
     return 0
