@@ -1444,6 +1444,7 @@ class Options:
     redact_terms: list[str]
     revise: dict[str, int] = field(default_factory=dict)  # unit id -> the review log seq that causes its revision
     effort: str | None = None
+    header_ledgers: list[Path] = field(default_factory=list)
 
 
 def existing_payloads(triage_dir: Path) -> list[str]:
@@ -1758,6 +1759,7 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
     plan: list[dict[str, Any]] = []
     offered: dict[str, Offered] = {}
     base_record: dict[str, Any] | None = None
+    header_sources: list[tuple[Path, str]] = []
     for unit, seq in sorted(options.revise.items()):
         path = curated.payload_path(triage_dir, unit)
         if path is None:
@@ -1792,6 +1794,22 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
         if (triage_dir / f"{unit}.r{number}.json").exists():
             raise WrapperError(f"{unit}.r{number}.json exists already")
         folder = inputs_dir / unit / f"r{number}"
+        header = None
+        if cause.get("kind") == "person_answer" and cause.get("header_event") is not None:
+            from header_evidence import header_facts
+            binding = cause["header_event"]
+            prior_header = folder / "header.json"
+            expected = json.loads(prior_header.read_bytes())["preflight_sha256"] if prior_header.is_file() else None
+            candidates = []
+            for ledger in options.header_ledgers:
+                try:
+                    candidates.append(header_facts(ledger, binding, unit, expected))
+                except (OSError, ValueError) as error:
+                    summary["notes"].append(f"header input refused: {type(error).__name__}")
+            if len(candidates) != 1:
+                raise WrapperError("header_event needs exactly one matching --header-ledger with unchanged event and preflight")
+            header, source, fingerprint = candidates[0]
+            header_sources.append((source, fingerprint))
         if folder.exists():
             aside = long_path(options.session_root) / accession / f"superseded-{unit}-r{number}-{stamp}"
             aside.parent.mkdir(parents=True, exist_ok=True)
@@ -1804,6 +1822,12 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
                 raise WrapperError(f"{path.name}'s record binds {bound}, which is not there as it was bound")
             offered.setdefault(bound, Offered(bound, "digest" if item.get("role") == "triage_digest" else "bound", None, {}))
         folder.mkdir(parents=True)
+        if header is not None:
+            scrub = Scrubber.for_session(session_root, operator_terms(options.redact_terms))
+            header = (json.dumps(scrub.value(json.loads(header)), indent=1, ensure_ascii=False) + "\n").encode("utf-8")
+            (folder / "header.json").write_bytes(header)
+            facts = Offered(f"inputs/{unit}/r{number}/header.json", "raw_header_facts", unit, {})
+            offered[facts.path] = facts
         (folder / "previous.json").write_bytes(data)
         (folder / "cause.json").write_bytes(cause_line + b"\n")
         prior = Offered(f"inputs/{unit}/r{number}/previous.json", "prior_decision", unit,
@@ -1847,6 +1871,9 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
     result = run_session(session, prompt, {spec_name: SPEC_KEY}, accession, stamp, options, ports, summary)
     if result is None:
         return summary
+    for source, fingerprint in header_sources:
+        if not source.is_file() or sha256_bytes(source.read_bytes()) != fingerprint:
+            raise WrapperError("preflight changed during the revision; nothing is accepted")
     expanded = expand_session(session, result, code_dir, inputs_dir, spec_name, purpose, ports.code, summary,
                               revise=frozenset(units), current=current)
     if expanded is None:
@@ -1875,7 +1902,8 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
                 _input_entry(p["entry"], "review_entry", triage_dir, p["entry"].provenance["source"]),
                 _input_entry(prior_spec, "prior_decision", triage_dir, prior_spec.provenance["source"])]
         named = {item["path"] for item in own}
-        own += [_input_entry(item, "other", triage_dir, item.provenance.get("source") or None)
+        own += [_input_entry(item, "raw_header_facts" if item.kind == "raw_header_facts" else "other",
+                             triage_dir, item.provenance.get("source") or None)
                 for path, item in offered.items() if path not in named]
         calls, call_files = stored_calls(result.transcript, f"inputs/{unit}/r{number}/calls")
         record = build_record(unit_id=unit, accession=accession, payload_name=f"{unit}.r{number}.json", data=data,
@@ -1984,6 +2012,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--revise", action="append", metavar="UNIT_ID=SEQ",
                         help="revise this unit of the one accession named, because of this review-log entry (a "
                              "person_answer or a validator_verdict about its current payload); repeatable")
+    parser.add_argument("--header-ledger", type=Path, action="append", default=[],
+                        help="read-only source ledger for a header_event cause; repeatable, never offered to the session")
     parser.add_argument("--dry-run", action="store_true", help="prepare the inputs, the prompt and the session; do not "
                                                                  "launch the model")
     parser.add_argument("--max-parallel", type=int, default=1)
@@ -2018,7 +2048,7 @@ def main(argv: list[str] | None = None, *, ports: Ports | None = None) -> int:
     options = Options(campaign_dir=args.campaign_dir, session_root=args.session_root or args.campaign_dir / "triage-sessions",
                       dry_run=args.dry_run, model=args.model, timeout=args.timeout,
                       analysis_purpose=args.analysis_purpose, redact_terms=list(args.redact_term), revise=revise,
-                      effort=args.effort)
+                      effort=args.effort, header_ledgers=args.header_ledger)
     try:
         ports = ports or default_ports(args)
         if not options.dry_run and ports.harness is None:

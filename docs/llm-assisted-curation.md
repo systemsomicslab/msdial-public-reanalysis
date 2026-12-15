@@ -1440,6 +1440,16 @@ Built:
   `expand-triage-spec.py` 1.1.0; `triage-digest.py` 1.1.0 (MS-level words and method folders); the plan's
   `triage_unit_excluded`.
 
+Built: a `person_answer` with an optional `header_event` can revise a header disagreement. Supply its source with
+`run-triage-agent.py --header-ledger <ledger.sqlite>` (repeatable). The wrapper opens the ledger read-only, verifies
+the complete event-row fingerprint, reads the unit workspace's preflight and offers sanitized
+`inputs/<unit>/r<N>/header.json` as `raw_header_facts`, bound byte for byte in every revised unit's record. The file
+records the preflight SHA-256; missing or changed sources refuse acceptance. Both units' facts are offered and bound
+when several units are revised together. Cite them as `raw_header` only in `post_preflight`.
+
+Skill version 1.4.0 overlaps PR #70: whichever merges second must rebase and take the next skill version. P5 also
+touches the revision preparation changed independently by P3; rebase if P3 merges first, without bundling P3 here.
+
 To build:
 - the pilot replay of the token diet (no download): ST002747, ST002798 and ST002283 triaged again into a new pilot
   campaign directory; per unit `selection_sha256` compared with the pilot payloads (only the D1 and D2 status changes

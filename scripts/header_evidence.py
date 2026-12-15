@@ -11,6 +11,7 @@ import hashlib
 import json
 import re
 import sqlite3
+import os
 from contextlib import closing
 from pathlib import Path
 from typing import Any
@@ -66,3 +67,80 @@ def read_event(ledger: Path, seq: int, unit: str) -> tuple[dict[str, Any], dict[
     if problem:
         raise ValueError(problem)
     return binding, event, detail
+
+
+def header_facts(ledger: Path, binding: dict[str, Any], unit: str,
+                 expected_preflight: str | None = None) -> tuple[bytes, Path, str]:
+    """Build portable facts; retain the private source location only in memory for rechecking."""
+    problem = binding_problem(binding)
+    if problem:
+        raise ValueError(problem)
+    actual, event, detail = read_event(ledger, binding["seq"], unit)
+    if actual != binding:
+        raise ValueError("header event changed since the person's answer")
+    with closing(sqlite3.connect(Path(ledger).resolve().as_uri() + "?mode=ro", uri=True)) as connection:
+        row = connection.execute("SELECT workspace FROM unit WHERE unit_key = ?", (event["unit_key"],)).fetchone()
+    if row is None or not row[0]:
+        raise ValueError("header event has no recorded unit workspace")
+    preflight = Path(row[0]) / "provenance" / "raw-metadata-preflight.json"
+    data = preflight.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    if expected_preflight is not None and digest != expected_preflight:
+        raise ValueError("preflight changed since the header facts were bound")
+    records = json.loads(data)
+    if not isinstance(records, list):
+        raise ValueError("preflight must contain a list of raw metadata records")
+    raw = Path(row[0]) / "raw" / "data"
+    by_member: dict[str, list[dict[str, Any]]] = {}
+    for record in records:
+        source = Path(record.get("source", {}).get("filePath", ""))
+        try:
+            member = source.relative_to(raw).as_posix()
+        except ValueError:
+            continue
+        by_member.setdefault(member, []).append(record)
+
+    def portable(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {k: portable(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [portable(v) for v in value]
+        if not isinstance(value, str):
+            return value
+        value = re.sub(r"(?:[A-Za-z]:[\\/]|file:/+|\\\\)[^\s,;]+", "<path>", value)
+        value = re.sub(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", "<email>", value)
+        value = re.sub(r"(?<![\w.])/(?!/)[^\s,;]+", "<path>", value)
+        for name in (os.environ.get("USERNAME"), os.environ.get("USER")):
+            if name:
+                value = re.sub(re.escape(name), "<operator>", value, flags=re.I)
+        return value
+
+    files = []
+    for item in detail.get("files", []):
+        member = item.get("member_path") or item.get("file")
+        if (not isinstance(member, str) or member.startswith(("/", "\\")) or ":" in member
+                or ".." in member.replace("\\", "/").split("/")):
+            raise ValueError("header event has no safe relative member path")
+        matches = by_member.get(member.replace("\\", "/"), [])
+        if len(matches) != 1:
+            raise ValueError(f"preflight must identify exactly one record for {member}")
+        acquisition = matches[0].get("acquisition", {})
+        facts = {}
+        for key in ("method", "polarity", "hasMs1", "hasMs2"):
+            field = acquisition.get(key)
+            if not isinstance(field, dict) or "value" not in field:
+                raise ValueError(f"preflight lacks {key} for {member}")
+            facts[key] = {k: field[k] for k in ("value", "source", "confidence", "evidence") if k in field}
+        for key, event_key in (("method", "acquisition_mode"), ("polarity", "ion_mode")):
+            old = item.get(event_key, {}).get("header")
+            if old is not None and str(old).casefold() != str(facts[key]["value"]).casefold():
+                raise ValueError(f"preflight {key} differs from the bound header event for {member}")
+        allowed = ("file", "member_path", "row_index", "basis", "outcome", "result", "reasons",
+                   "ion_mode", "acquisition_mode")
+        files.append({"event": portable({k: item[k] for k in allowed if k in item}),
+                      "acquisition": portable(facts)})
+    if not files:
+        raise ValueError("header event contains no file facts")
+    result = {"schema": "msdial-raw-header-facts.v1", "unit_id": unit, "header_event": binding,
+              "preflight_sha256": digest, "files": files}
+    return (json.dumps(result, indent=1, ensure_ascii=False) + "\n").encode("utf-8"), preflight, digest

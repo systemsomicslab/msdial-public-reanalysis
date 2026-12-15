@@ -1,0 +1,64 @@
+"""Portable, byte-bound header facts from synthetic read-only sources."""
+import contextlib
+import hashlib
+import json
+import sqlite3
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from header_evidence import QUESTION, header_facts, read_event
+
+
+def fixture(root, unit="AN004454", seq=1):
+    workspace = root / unit
+    preflight = workspace / "provenance/raw-metadata-preflight.json"
+    preflight.parent.mkdir(parents=True, exist_ok=True)
+    field = lambda v: {"value": v, "evidence": "Observed headers C:\\Users\\Private\\x secret@example.test"}
+    preflight.write_text(json.dumps([{"source": {"filePath": str(workspace / "raw/data/QC.mzML"),
+                                               "operator": "Private"}, "acquisition": {
+        "method": field("Unknown"), "polarity": field("Positive"), "hasMs1": field(True), "hasMs2": field(True)}}]))
+    ledger = root / "ledger.sqlite"
+    with contextlib.closing(sqlite3.connect(ledger)) as c, c:
+        c.executescript("CREATE TABLE IF NOT EXISTS campaign(campaign_id TEXT);"
+                        "CREATE TABLE IF NOT EXISTS campaign_event(seq INTEGER, kind TEXT, unit_key TEXT, detail_json TEXT);"
+                        "CREATE TABLE IF NOT EXISTS unit(unit_key TEXT, workspace TEXT);")
+        if not c.execute("SELECT * FROM campaign").fetchall():
+            c.execute("INSERT INTO campaign VALUES ('old-campaign')")
+        c.execute("INSERT INTO unit VALUES (?, ?)", (unit, str(workspace)))
+        c.execute("INSERT INTO campaign_event VALUES (?, 'header_reconciliation', ?, ?)", (seq, unit, json.dumps({
+            "verdict": "disagree", "reason": QUESTION, "files": [{"file": "QC.mzML", "member_path": "QC.mzML",
+            "acquisition_mode": {"header": "Unknown"}, "ion_mode": {"header": "Positive"}}]})))
+    return ledger, read_event(ledger, seq, unit)[0], preflight
+
+
+class FactsTests(unittest.TestCase):
+    def test_portable_facts_and_source_fingerprints(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger, binding, source = fixture(Path(tmp))
+            before = ledger.read_bytes()
+            data, path, digest = header_facts(ledger, binding, "AN004454")
+            facts = json.loads(data)
+            self.assertEqual(path, source)
+            self.assertEqual(digest, hashlib.sha256(source.read_bytes()).hexdigest())
+            self.assertTrue(facts["files"][0]["acquisition"]["hasMs2"]["value"])
+            self.assertNotIn(b"Private", data)
+            self.assertNotIn(b"secret@example", data)
+            self.assertNotIn(b"C:", data)
+            self.assertEqual(ledger.read_bytes(), before)
+            source.write_bytes(source.read_bytes() + b" ")
+            with self.assertRaisesRegex(ValueError, "preflight changed"):
+                header_facts(ledger, binding, "AN004454", digest)
+            source.unlink()
+            with self.assertRaises(OSError):
+                header_facts(ledger, binding, "AN004454")
+
+    def test_changed_event_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger, binding, _ = fixture(Path(tmp))
+            with contextlib.closing(sqlite3.connect(ledger)) as c, c:
+                c.execute("UPDATE campaign_event SET detail_json=detail_json || ' '")
+            with self.assertRaisesRegex(ValueError, "event changed"):
+                header_facts(ledger, binding, "AN004454")

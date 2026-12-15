@@ -627,6 +627,74 @@ class RobustnessTests(WrapperCase):
 class RevisionTests(WrapperCase):
     UNIT = "AN004454"
 
+    def test_header_facts_are_offered_bound_and_one_changed_byte_fails(self):
+        from test_header_facts import fixture
+        from header_evidence import QUESTION
+        self.assertEqual(self.run_wrapper("ok")[0], 0)
+        ledger, binding, preflight = fixture(self.tmp / "headers")
+        folder = self.triage_dir()
+        decision = sha((folder / f"{self.UNIT}.json").read_bytes())
+        entry = curated.append_review_log(folder, "person_answer", decision, rta.now(), by="Synthetic Reviewer",
+                                         question_code=QUESTION, answer="Clarify only this rationale.",
+                                         channel="test", header_event=binding)
+        self.set_spec(lambda unit: unit.update(rationale="Clarified as the person's answer requests."))
+        code, [summary] = self.run_wrapper("ok", "--revise", f"{self.UNIT}={entry['seq']}",
+                                          "--header-ledger", str(ledger))
+        self.assertEqual(code, 0, summary)
+        record = json.loads((folder / f"{self.UNIT}.r1.record.json").read_bytes())
+        [bound] = [i for i in record["inputs"] if i["role"] == "raw_header_facts"]
+        header = folder / bound["path"]
+        self.assertEqual(bound["sha256"], sha(header.read_bytes()))
+        self.assertEqual(self.validate().verdict, "pass")
+        header.write_bytes(header.read_bytes() + b" ")
+        self.assertTrue(any(f.check == "T-RECORD" and f.level == "error" for f in self.validate().findings))
+
+    def test_two_units_share_all_header_facts_and_retry_refuses_changed_preflight(self):
+        from test_header_facts import fixture
+        from header_evidence import QUESTION
+        self.assertEqual(self.run_wrapper("ok")[0], 0)
+        folder = self.triage_dir()
+        arguments = []
+        sources = []
+        for seq, unit in enumerate((self.UNIT, "AN004455"), 1):
+            ledger, binding, source = fixture(self.tmp / "headers", unit, seq)
+            sources.append(source)
+            entry = curated.append_review_log(folder, "person_answer", sha((folder / f"{unit}.json").read_bytes()),
+                rta.now(), by="Synthetic Reviewer", question_code=QUESTION, answer="Clarify rationale.",
+                channel="test", header_event=binding)
+            arguments += ["--revise", f"{unit}={entry['seq']}"]
+        arguments += ["--header-ledger", str(ledger)]
+        code, [summary] = self.run_wrapper("ok", *arguments, "--dry-run")
+        self.assertEqual(code, 0, summary)
+        for unit in (self.UNIT, "AN004455"):
+            self.assertTrue((folder / f"inputs/{unit}/r1/header.json").is_file())
+        specs = json.loads(self.specs.read_bytes())
+        for unit in (self.UNIT, "AN004455"):
+            specs["ST002747"]["units"][unit]["rationale"] = "Clarified per the person's answer."
+        self.specs.write_text(json.dumps(specs))
+        sources[0].write_bytes(sources[0].read_bytes() + b" ")
+        code, [summary] = self.run_wrapper("ok", *arguments)
+        self.assertEqual(code, 3, summary)
+        self.assertFalse((folder / f"{self.UNIT}.r1.json").exists())
+        sources[0].write_bytes(sources[0].read_bytes()[:-1])
+        code, [summary] = self.run_wrapper("ok", *arguments)
+        self.assertEqual(code, 0, summary)
+        for unit in (self.UNIT, "AN004455"):
+            record = json.loads((folder / f"{unit}.r1.record.json").read_bytes())
+            self.assertEqual(len([i for i in record["inputs"] if i["role"] == "raw_header_facts"]), 2)
+        self.assertEqual(self.validate().verdict, "pass")
+
+    def test_no_header_cause_offers_no_header_facts(self):
+        self.assertEqual(self.run_wrapper("ok")[0], 0)
+        folder = self.triage_dir()
+        entry = curated.append_review_log(folder, "person_answer", sha((folder / f"{self.UNIT}.json").read_bytes()),
+                                         rta.now(), by="Synthetic Reviewer", question_code="synthetic",
+                                         answer="Clarify rationale.", channel="test")
+        self.set_spec(lambda unit: unit.update(rationale="Clarified rationale."))
+        code, [summary] = self.run_wrapper("ok", "--revise", f"{self.UNIT}={entry['seq']}")
+        self.assertEqual(code, 0, summary)
+        self.assertEqual(list(folder.rglob("header.json")), [])
+
     def set_spec(self, change) -> None:
         specs = json.loads(self.specs.read_text(encoding="utf-8"))
         change(specs["ST002747"]["units"][self.UNIT])
