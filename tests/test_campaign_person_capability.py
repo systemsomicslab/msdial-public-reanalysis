@@ -6,14 +6,17 @@ All campaigns and modules here are synthetic; no backend, live ledger or Console
 import contextlib
 import io
 import json
+from pathlib import Path
+import tempfile
 import types
 import unittest
 from unittest.mock import patch
 
 import test_campaign_contract as contract
+import campaign_fakes
 import test_campaign_curated_selection as triaged
 import test_campaign_plan as plans
-from campaign import plan, ports
+from campaign import ledger, plan, ports
 
 
 CAPABILITY = "campaign_person_decided_acquisition"
@@ -28,6 +31,13 @@ class CapabilityTests(unittest.TestCase):
                 if marker is not None:
                     module.PERSON_DECIDED_ACQUISITION_CAPABILITY = marker
                 self.assertIs(ports.person_decided_acquisition(module), expected)
+
+    def test_person_log_extensions_are_optional_not_required_fields(self):
+        from campaign import curated
+
+        self.assertEqual(("by", "question_code", "answer", "channel"), curated.REVIEW_LOG_KINDS["person_answer"])
+        self.assertEqual({"header_event", "acquisition_acceptance"},
+                         set(curated.REVIEW_LOG_OPTIONAL_FIELDS["person_answer"]))
 
     @unittest.skipUnless(contract.AVAILABLE, "Interactive and Catalog test modules are unavailable")
     def test_both_pin_and_port_report_the_same_marker(self):
@@ -90,16 +100,23 @@ class CapabilityTests(unittest.TestCase):
         manifest["units"][0]["curated_selection"].pop(REQUEST)
         self.assertFalse(any(CAPABILITY in message for message in plan.approval_problems(manifest, [])))
 
-    def test_verify_env_requires_live_capability_only_for_a_frozen_request(self):
+    def test_verify_env_reads_the_recorded_pin_from_a_real_ledger_campaign_row(self):
         from unittest.mock import MagicMock
 
         cli = plans.runner_cli
         for requested in (False, True):
+            with tempfile.TemporaryDirectory() as temporary:
+                world = campaign_fakes.World(Path(temporary), ["synthetic-unit"])
+                world.campaign["pins"]["interactive"]["person_decided_acquisition"] = requested
+                with ledger.Ledger(Path(temporary) / "environment.sqlite", durable=False) as book:
+                    book.create(world.campaign, world.approval, world.units, world.groups,
+                                "2026-12-15T00:00:00+00:00")
+                    campaign = book.campaign()
+            self.assertNotIn("units", campaign)
             for supported in (False, True):
                 with self.subTest(requested=requested, supported=supported):
                     environment = MagicMock()
-                    environment.campaign = {"campaign_id": "synthetic", "pins": {}, "workspace_root": ".",
-                                            "units": [{"curated_selection": {REQUEST: {}}}] if requested else [{}]}
+                    environment.campaign = campaign
                     capabilities = dict.fromkeys(("classify_preflight", "preflight_authorization", "disposition_hold",
                                                   "authorized_cleanup"), True)
                     capabilities["person_decided_acquisition"] = supported

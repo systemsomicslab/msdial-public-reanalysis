@@ -80,10 +80,12 @@ ANALYSIS_CSV_CANONICAL_FORM = "msdial-analysis-csv-canonical.v1"
 # runner writes only digest_approval and person_answer; the gate and header verdicts are ledger events, never here.
 REVIEW_LOG_KINDS = {
     "validator_verdict": ("tool", "code_commit", "verdict", "findings_sha256", "findings"),
-    "person_answer": ("by", "question_code", "answer", "channel", "acquisition_acceptance"),
+    "person_answer": ("by", "question_code", "answer", "channel"),
     "revision": ("supersedes", "new_decision_id", "cause"),
     "digest_approval": ("manifest_digest", "approval_id", "by"),
 }
+
+REVIEW_LOG_OPTIONAL_FIELDS = {"person_answer": ("header_event", "acquisition_acceptance")}
 
 # The kinds of campaign event that make up the decision ledger, and the standing of what each records
 # (docs/llm-assisted-curation.md; the integration contract's B6). An event's detail carries its own standing.

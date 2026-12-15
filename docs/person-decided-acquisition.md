@@ -76,7 +76,9 @@ Planning and approval require the pinned Interactive's code capability
 `campaign_person_decided_acquisition` whenever a unit freezes this request.
 The pin records `person_decided_acquisition: true` only when the loaded
 `repository_reanalysis.PERSON_DECIDED_ACQUISITION_CAPABILITY` marker matches exactly.
-`verify-env` checks the same capability against the loaded module. A release number
+`verify-env` requires the same loaded-module capability whenever the ledger's recorded
+Interactive pin has `person_decided_acquisition: true`; the campaign row itself does not contain units.
+A release number
 alone is not sufficient; campaigns without a frozen person request do not require it.
 
 ## Disposition and gate

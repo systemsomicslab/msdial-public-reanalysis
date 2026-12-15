@@ -758,7 +758,7 @@ class Environment:
 
 
 def command_verify_env(args: argparse.Namespace) -> int:
-    from campaign import machine, plan, policy
+    from campaign import machine, policy
 
     try:
         environment = Environment(args)
@@ -789,7 +789,7 @@ def command_verify_env(args: argparse.Namespace) -> int:
     # release (plan item 14) have fallbacks, and are reported only.
     capabilities = report["interactive"]
     required_capabilities = ["classify_preflight", "preflight_authorization", "disposition_hold", "authorized_cleanup"]
-    if plan.person_acquisition_required(environment.campaign.get("units") or []):
+    if (environment.campaign["pins"].get("interactive") or {}).get("person_decided_acquisition") is True:
         required_capabilities.append("person_decided_acquisition")
     report["missing_capabilities"] = [
         name for name in required_capabilities if not capabilities.get(name)

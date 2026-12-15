@@ -42,7 +42,7 @@ LEDGER_KINDS = (
 # The review log's kinds and fields, including explicit acquisition consent from #70.
 REVIEW_LOG_KINDS = {
     "validator_verdict": ("tool", "code_commit", "verdict", "findings_sha256", "findings"),
-    "person_answer": ("by", "question_code", "answer", "channel", "acquisition_acceptance"),
+    "person_answer": ("by", "question_code", "answer", "channel"),
     "revision": ("supersedes", "new_decision_id", "cause"),
     "digest_approval": ("manifest_digest", "approval_id", "by"),
 }
