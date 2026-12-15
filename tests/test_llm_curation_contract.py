@@ -582,7 +582,9 @@ class HeaderReconciliation(unittest.TestCase):
 
     def test_the_code_and_scope_match_interactive(self):
         text = _text()
-        self.assertNotIn("folder_header_disagreement", text)
+        self.assertIn("does not settle `folder_header_disagreement`", text)
+        self.assertIn("Each needs a separate person answer", text)
+        self.assertIn("two answers and two revisions, one per event", text)
         section = _section("## 6.")
         self.assertIn("triage_header_disagreement", section)
         _says(section, "MS levels, DIA window signature and run end time are not compared",
