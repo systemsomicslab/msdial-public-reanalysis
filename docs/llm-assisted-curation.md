@@ -278,7 +278,8 @@ reason `triage_header_disagreement`, for the payload's unit or one of its child 
 `--by`, these flags list the question and seq without writing. With `--question-code triage_header_disagreement`,
 `--by` and `--answer`, the appended answer also binds `header_event = {campaign_id, seq, sha256}`. The sha256 is of
 the complete `campaign_event` row encoded as sorted-key, compact UTF-8 JSON (`ensure_ascii=False`), so it can be
-recomputed; no private ledger path is recorded. Every other code still requires a question the payload raises.
+recomputed; no private ledger path is recorded. The event's `triage_sha256` must identify this payload or one in
+its revision lineage, not merely a matching unit key. Every other code still requires a question the payload raises.
 
 ### 2.3 Envelope: `msdial-llm-decision-record.v1` (`schemas/msdial-llm-decision-record.v1.json`)
 

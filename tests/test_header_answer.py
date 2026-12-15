@@ -1,6 +1,7 @@
 """Synthetic header answers: no campaign approval and no ledger writes by the CLI."""
 
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -32,7 +33,8 @@ class HeaderAnswerTests(unittest.TestCase):
     def test_header_event_does_not_change_required_fields(self):
         self.assertEqual(curated.REVIEW_LOG_KINDS["person_answer"],
                          ("by", "question_code", "answer", "channel"))
-        self.assertEqual(curated.REVIEW_LOG_OPTIONAL_FIELDS["person_answer"], ("header_event",))
+        self.assertEqual(curated.REVIEW_LOG_OPTIONAL_FIELDS,
+                         {"person_answer": ("header_event", "acquisition_acceptance")})
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -52,7 +54,21 @@ class HeaderAnswerTests(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(self.ledger)) as connection, connection:
             connection.execute("DELETE FROM campaign_event")
             connection.execute("INSERT INTO campaign_event VALUES (1, 'synthetic', ?, ?, ?)",
-                               (kind, key, json.dumps({"verdict": verdict, "reason": reason, "files": []})))
+                               (kind, key, json.dumps({"verdict": verdict, "reason": reason, "files": [],
+                                "triage_sha256": hashlib.sha256(self.payload.read_bytes()).hexdigest()})))
+
+    def test_same_unit_with_unrelated_payload_is_refused(self):
+        self.payload.write_bytes(self.payload.read_bytes() + b" ")
+        code, text = self.run_cli(*self.bound_args())
+        self.assertEqual(code, 2)
+        self.assertIn("lineage", text)
+        self.assertFalse((self.folder / curated.REVIEW_LOG).exists())
+
+    def test_event_for_superseded_payload_is_offered(self):
+        old = hashlib.sha256(self.payload.read_bytes()).hexdigest()
+        self.payload.write_bytes(self.payload.read_bytes() + b" ")
+        curated.record_path(self.payload).write_text(json.dumps({"supersedes": old}))
+        self.assertEqual(self.run_cli(*self.bound_args())[0], 0)
 
     def run_cli(self, *args):
         out, err = io.StringIO(), io.StringIO()
