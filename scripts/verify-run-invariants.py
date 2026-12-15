@@ -1165,6 +1165,13 @@ class _InputLineage:
 
     def _member_names(self, path: str, record: dict, member: str) -> list[str]:
         """The names an input may carry in an archive's listing, which is relative to the destination."""
+        if record.get("placement_map"):
+            relative = _relative_name(path, self.input_directory)
+            original = _archive_placed_member(record, relative, reverse=True)
+            prefix = str(record.get("placement") or "").strip("/")
+            if prefix:
+                original = original[len(prefix) + 1:] if original.startswith(prefix + "/") else ""
+            return [original.casefold()] if original else []
         key = _path_key(path)
         destination = str(record.get("destination") or "")
         if destination and key.startswith(_path_key(destination) + os.sep):
@@ -4091,6 +4098,30 @@ def _left_out_rule_problems(provenance: dict, rows: list[dict], record: _Encodin
             "that does not name it; a stem two sample rows share; clauses 1 to 3): " + "; ".join(found[:5])]
 
 
+def _archive_placed_member(record: dict, member: str, *, reverse: bool = False) -> str:
+    """Follow exceptional placements without changing the checksum-bound deposited listing."""
+    member = member.replace("\\", "/").strip("/")
+    matches = []
+    for entry in record.get("placement_map") or []:
+        if not isinstance(entry, dict):
+            return ""
+        source = str(entry.get("source_path") or "").replace("\\", "/")
+        target = str(entry.get("placed_path") or "").replace("\\", "/")
+        deposited = str(entry.get("member_path") or "").replace("\\", "/")
+        prefix = str(record.get("placement") or "").strip("/")
+        expected = "/".join(part for part in (prefix, deposited) if part)
+        if (not source or not target or source != expected
+                or any(part in {"", ".", ".."} or ":" in part for value in (source, target)
+                       for part in value.split("/"))
+                or source.rsplit("/", 1)[-1] != target.rsplit("/", 1)[-1]
+                or not source.casefold().endswith((".d", ".raw"))):
+            return ""
+        before, after = (target, source) if reverse else (source, target)
+        if member.casefold() == before.casefold() or member.casefold().startswith(before.casefold() + "/"):
+            matches.append((len(before), after + member[len(before):]))
+    return max(matches, default=(0, member))[1]
+
+
 def _listed_inputs(owner: dict, root: str) -> dict[str, bool]:
     """Every input container the raw owner's record shows delivered under the data root, as the rule names it
     (relative, '/'-separated), with whether an archive listing shows it ({path: archived}), as _delivery_of reads the
@@ -4119,8 +4150,9 @@ def _listed_inputs(owner: dict, root: str) -> dict[str, bool]:
             container = _member_container(listing.names.get(member, member))
             if not container:
                 continue
-            add(_aif_input_key(os.path.join(destination, container.replace("/", os.sep)), root)
-                if destination and root else container, archived=True)
+            relative = (_aif_input_key(os.path.join(destination, container.replace("/", os.sep)), root)
+                        if destination and root else container)
+            add(_archive_placed_member(item, relative), archived=True)
     for item in owner.get("downloads") or []:
         if not isinstance(item, dict) or not str(item.get("path") or "").strip() or _is_archive_download(item):
             continue
