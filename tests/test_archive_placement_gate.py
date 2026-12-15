@@ -30,6 +30,41 @@ class ArchivePlacementGateTests(unittest.TestCase):
             self.assertEqual("archive_verified", unit.sum1().evidence["basis"])
             self.assertEqual(0, unit.sum1().evidence["inputs_uncovered"])
 
+    def test_cross_record_casefolded_source_is_independently_refused(self):
+        with tempfile.TemporaryDirectory() as root:
+            unit, record, original, placed = self.fixture(root)
+            other = deepcopy(record)
+            other["archive_name"] = "other.zip"
+            other["placement_map"][0].update(archive="other.zip", source_path=original.upper(),
+                                             member_path=original.upper(), placed_path="x2/SAMPLE.D")
+            unit.manifest["archive_extractions"].append(other)
+            self.assertEqual(verifier.FAIL, unit.sum1().status)
+            report = verifier.Report(unit.root)
+            verifier.check_analysis_inputs_are_the_inputs(report, unit.manifest, "", [], "")
+            self.assertEqual(verifier.FAIL, report.checks[0].status)
+            self.assertIn("cross-record", report.checks[0].detail)
+
+    def test_declared_archive_must_equal_resolved_map_and_lineage_archive(self):
+        with tempfile.TemporaryDirectory() as root:
+            unit, record, original, placed = self.fixture(root)
+            unit.manifest["project"]["analysis_inputs"] = [
+                {"path": original, "kind": "vendor_folder", "archive": "a.zip"}]
+            report = verifier.Report(unit.root)
+            verifier.check_analysis_inputs_are_the_inputs(report, unit.manifest, "", [], "")
+            self.assertEqual(verifier.FAIL, report.checks[0].status)
+            self.assertIn("declared archive", report.checks[0].detail)
+
+    def test_thermo_file_is_not_a_directory_container(self):
+        with tempfile.TemporaryDirectory() as root:
+            unit = LineageUnit(root)
+            download = unit.archive("bundle.zip", {"x/sample.raw": b"raw"}, listed={"deep/sample.raw": b"raw"})
+            unit.extracted_input("x/sample.raw", download)
+            record = unit.manifest["archive_extractions"][0]
+            record["download_path"] = download["path"]
+            record["placement_map"] = [{"archive": "bundle.zip", "source_path": "deep/sample.raw",
+                "member_path": "deep/sample.raw", "placed_path": "x/sample.raw", "reason": "console_path_limit"}]
+            self.assertEqual(verifier.FAIL, unit.sum1().status)
+
     def test_missing_or_wrong_map_cannot_vouch_for_a_short_input(self):
         for mutation in ("missing", "wrong", "traversal", "renamed"):
             with self.subTest(mutation=mutation), tempfile.TemporaryDirectory() as root:

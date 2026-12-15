@@ -4150,6 +4150,13 @@ def _archive_placement_bound(owner: dict, record: dict, listing: _ArchiveListing
     pairs = _archive_placement_pairs(record)
     if pairs is None or listing.problem:
         return False
+    sources = [source.casefold() for source, _target in pairs]
+    for other in owner.get("archive_extractions") or []:
+        if other is record:
+            continue
+        other_pairs = _archive_placement_pairs(other)
+        if other_pairs is None or any(source.casefold() in sources for source, _target in other_pairs):
+            return False
     root = Path(str(owner.get("input_directory") or ""))
     workspace = Path(str(owner.get("workspace") or ""))
     prefix = str(record.get("placement") or "").strip("/")
@@ -4173,6 +4180,45 @@ def _archive_placement_bound(owner: dict, record: dict, listing: _ArchiveListing
         except (ValueError, OSError):
             return False
     return True
+
+
+def _archive_declaration_problems(manifest: dict) -> list[str]:
+    """Independently hold exceptional maps to cross-record identity and the Catalog's archive."""
+    records = manifest.get("archive_extractions") or []
+    mapped = [record for record in records if record.get("placement_map")]
+    problems = []
+    seen = set()
+    for record in mapped:
+        pairs = _archive_placement_pairs(record)
+        if pairs is None:
+            problems.append("invalid archive placement map")
+            continue
+        for source, _target in pairs:
+            if source.casefold() in seen:
+                problems.append("cross-record duplicate archive placement source: " + source)
+            seen.add(source.casefold())
+    declared = (manifest.get("project") or {}).get("analysis_inputs") or []
+    root = str(manifest.get("input_directory") or "")
+    for row in _lineage_rows(manifest):
+        relative = _aif_input_key(str(row.get("path") or ""), root)
+        for record in mapped:
+            original = _archive_placed_member(record, relative, reverse=True)
+            if not original or original == relative:
+                continue
+            archive = str(record.get("archive_name") or "")
+            source = row.get("source") or {}
+            lineage_archives = source.get("archives") or ([source["archive"]] if source.get("archive") else [])
+            if not any(item.get("sha256") == record.get("archive_sha256")
+                       and _path_key(item.get("download_path")) == _path_key(record.get("download_path"))
+                       for item in lineage_archives):
+                problems.append("lineage archive differs from placement archive")
+            for entry in declared:
+                if not isinstance(entry, dict) or not entry.get("archive"):
+                    continue
+                if _declared_input_key(entry.get("path")) in _allowlist_forms(_declared_input_key(original)):
+                    if str(entry["archive"]).casefold() != archive.casefold():
+                        problems.append("declared archive differs from resolved lineage/map archive")
+    return problems
 
 
 def _listed_inputs(owner: dict, root: str) -> dict[str, bool]:
@@ -4839,6 +4885,11 @@ def check_analysis_inputs_are_the_inputs(
         return
     split = isinstance(provenance.get("split_from"), dict)
     owner, owner_reason = _raw_owner_manifest(provenance)
+
+    placement_problems = _archive_declaration_problems(owner or provenance)
+    if placement_problems:
+        report.add("INP-1", stage, INP1_TITLE, FAIL, "; ".join(placement_problems))
+        return
 
     def declaration(manifest: dict | None) -> tuple[list | None, str]:
         project = (manifest or {}).get("project")
