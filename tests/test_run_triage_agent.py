@@ -708,7 +708,7 @@ class RevisionTests(WrapperCase):
         self.assertEqual(self.run_wrapper("ok", *args)[0], 0)
         header = folder / f"inputs/{self.UNIT}/r1/header.json"
         valid = header.read_bytes()
-        for corrupt in (b"{", b"[]", json.dumps({"header_event": binding}).encode()):
+        for corrupt in (b"{", b"[]", b"{}", json.dumps({"header_event": binding}).encode()):
             header.write_bytes(corrupt)
             code, [summary] = self.run_wrapper("ok", *args)
             self.assertEqual(code, 3, summary)

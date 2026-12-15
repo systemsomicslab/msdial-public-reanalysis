@@ -1798,7 +1798,7 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
         folder = inputs_dir / unit / f"r{number}"
         header = None
         if cause.get("kind") == "person_answer" and cause.get("header_event") is not None:
-            from header_evidence import header_facts
+            from header_evidence import binding_problem, header_facts
             binding = cause["header_event"]
             prior_header = folder / "header.json"
             expected = None
@@ -1807,10 +1807,14 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
                     prior = json.loads(prior_header.read_bytes())
                     if not isinstance(prior, dict):
                         raise ValueError("expected a header object")
+                    problem = binding_problem(prior.get("header_event"))
+                    if problem:
+                        raise ValueError(problem)
+                    digest = prior.get("preflight_sha256")
+                    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                        raise ValueError("missing or invalid preflight_sha256")
                     if prior.get("header_event") == binding:
-                        expected = prior.get("preflight_sha256")
-                        if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
-                            raise ValueError("missing or invalid preflight_sha256")
+                        expected = digest
                     else:
                         summary["notes"].append("prior header binding differs; its preflight hash is not reused")
                 except (OSError, ValueError) as error:
