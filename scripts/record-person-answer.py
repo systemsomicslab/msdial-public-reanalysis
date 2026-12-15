@@ -113,6 +113,18 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         try:
             header_event, _event, _detail = read_event(args.ledger, args.header_event, str(payload.get("unit_id") or args.unit))
+            log, broken = validator.read_review_log(triage_dir)
+            if broken:
+                raise ValueError("header answer requires an intact review-log chain")
+            supersedes = {}
+            for path in triage_dir.glob("*.json"):
+                record_path = curated.record_path(path)
+                if record_path.is_file():
+                    record = json.loads(record_path.read_bytes())
+                    if isinstance(record, dict):
+                        supersedes[hashlib.sha256(path.read_bytes()).hexdigest()] = record.get("supersedes")
+            if _detail.get("triage_sha256") not in validator.lineage(decision_id, supersedes, log):
+                raise ValueError("header event triage_sha256 is not in the payload's lineage")
         except (OSError, ValueError) as error:
             print(str(error), file=sys.stderr)
             return 2

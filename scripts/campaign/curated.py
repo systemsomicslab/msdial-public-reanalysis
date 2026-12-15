@@ -1308,7 +1308,7 @@ def read_reopen(path: Path) -> dict[str, dict[str, Any]]:
 
 # ---- the review log ------------------------------------------------------------------------------------------------
 
-REVIEW_LOG_OPTIONAL_FIELDS = {"person_answer": ("header_event",)}
+REVIEW_LOG_OPTIONAL_FIELDS = {"person_answer": ("header_event", "acquisition_acceptance")}
 
 
 def append_review_log(accession_dir: Path, kind: str, decision_id: str | None, at: str, **fields: Any) -> dict[str, Any]:
