@@ -17,7 +17,8 @@ Refused, each as a finding of level "error":
 - L-PAYLOAD: a decision_id (or a revision's supersedes or new_decision_id) that is no payload of the accession.
 - L-CAUSE: a revision whose cause names no entry of the stated kind: a person_answer or validator_verdict at that
   seq of the same review log, before the revision and for this decision or one it supersedes; or a header_reconciliation
-  at that seq of the decision ledger, for the revised unit or one of its children.
+  at that seq of the decision ledger, for the revised unit or one of its children. A passing validator verdict
+  cannot be a cause: it has no error or hold findings for a revision to settle.
 - L-FLAG: a revision that removes a blocking flag the superseded payload carried (validate-triage.py BLOCKING_FLAGS)
   when no revision entry of the new decision has as its cause a named person's person_answer with that question_code.
 - D-CHAIN: a decision ledger line that does not parse, counts seq out of order, does not chain, or has no standing.

@@ -732,6 +732,7 @@ class RevisionTests(WrapperCase):
         passed = next(e for e in log if e.get("kind") == "validator_verdict"
                       and e.get("verdict") == "pass"
                       and e["decision_id"] == sha((self.triage_dir() / f"{self.UNIT}.json").read_bytes()))
+        self.set_spec(lambda unit: unit.update(rationale="A real change after the passing verdict."))
         code, [summary] = self.run_wrapper("ok", "--revise", f"{self.UNIT}={passed['seq']}")
         self.assertEqual(3, code, summary)
         self.assertIn("passing validator verdict", summary["problems"][0])
