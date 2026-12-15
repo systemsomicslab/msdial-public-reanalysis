@@ -1803,7 +1803,8 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
             candidates = []
             for ledger in options.header_ledgers:
                 try:
-                    candidates.append(header_facts(ledger, binding, unit, expected))
+                    candidates.append(header_facts(ledger, binding, unit, expected,
+                                                   redact_terms=operator_terms(options.redact_terms)))
                 except (OSError, ValueError) as error:
                     summary["notes"].append(f"header input refused: {type(error).__name__}")
             if len(candidates) != 1:

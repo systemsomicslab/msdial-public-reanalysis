@@ -6,6 +6,7 @@ import sqlite3
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -35,6 +36,19 @@ def fixture(root, unit="AN004454", seq=1):
 
 
 class FactsTests(unittest.TestCase):
+    def test_helper_removes_spaced_profile_path_and_individual_operator_words(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger, binding, source = fixture(Path(tmp))
+            records = json.loads(source.read_bytes())
+            records[0]["acquisition"]["method"]["evidence"] = (
+                r"Observed headers C:\Users\Synthetic Reviewer\x; operator Reviewer; contact person@example.test")
+            source.write_text(json.dumps(records))
+            with mock.patch.dict("os.environ", {"USERNAME": "Synthetic Reviewer", "USER": "Synthetic Reviewer"}):
+                data, _, _ = header_facts(ledger, binding, "AN004454")
+            for private in (b"Synthetic", b"Reviewer", b"Users", b"C:", b"person@example", b"\\\\x"):
+                self.assertNotIn(private, data)
+            self.assertIn(b"Observed headers", data)
+
     def test_portable_facts_and_source_fingerprints(self):
         with tempfile.TemporaryDirectory() as tmp:
             ledger, binding, source = fixture(Path(tmp))

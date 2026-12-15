@@ -15,6 +15,7 @@ import os
 from contextlib import closing
 from pathlib import Path
 from typing import Any
+from collections.abc import Iterable
 
 QUESTION = "triage_header_disagreement"
 _KEY_SEPARATORS = "-_.@+"
@@ -70,7 +71,8 @@ def read_event(ledger: Path, seq: int, unit: str) -> tuple[dict[str, Any], dict[
 
 
 def header_facts(ledger: Path, binding: dict[str, Any], unit: str,
-                 expected_preflight: str | None = None) -> tuple[bytes, Path, str]:
+                 expected_preflight: str | None = None, *,
+                 redact_terms: Iterable[str] = ()) -> tuple[bytes, Path, str]:
     """Build portable facts; retain the private source location only in memory for rechecking."""
     problem = binding_problem(binding)
     if problem:
@@ -91,6 +93,11 @@ def header_facts(ledger: Path, binding: dict[str, Any], unit: str,
     if not isinstance(records, list):
         raise ValueError("preflight must contain a list of raw metadata records")
     raw = Path(row[0]) / "raw" / "data"
+    names = set(redact_terms)
+    for name in (os.environ.get("USERNAME"), os.environ.get("USER"), Path.home().name):
+        if name:
+            names.add(name)
+            names.update(part for part in re.split(r"[\s._-]+", name) if len(part) >= 3)
     by_member: dict[str, list[dict[str, Any]]] = {}
     for record in records:
         source = Path(record.get("source", {}).get("filePath", ""))
@@ -107,12 +114,13 @@ def header_facts(ledger: Path, binding: dict[str, Any], unit: str,
             return [portable(v) for v in value]
         if not isinstance(value, str):
             return value
-        value = re.sub(r"(?:[A-Za-z]:[\\/]|file:/+|\\\\)[^\s,;]+", "<path>", value)
+        # A Windows profile path can contain spaces: never leave the surname and tail behind.
+        value = re.sub(r'(?:[A-Za-z]:[\\/]|file:/+|\\\\)[^\r\n,;"<>]+', "<path>", value)
         value = re.sub(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", "<email>", value)
         value = re.sub(r"(?<![\w.])/(?!/)[^\s,;]+", "<path>", value)
-        for name in (os.environ.get("USERNAME"), os.environ.get("USER")):
+        for name in sorted(names, key=len, reverse=True):
             if name:
-                value = re.sub(re.escape(name), "<operator>", value, flags=re.I)
+                value = re.sub(r"(?<![A-Za-z])" + re.escape(name) + r"(?![A-Za-z])", "<operator>", value, flags=re.I)
         return value
 
     files = []
