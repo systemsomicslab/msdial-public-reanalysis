@@ -1166,7 +1166,12 @@ class _InputLineage:
     def _member_names(self, path: str, record: dict, member: str) -> list[str]:
         """The names an input may carry in an archive's listing, which is relative to the destination."""
         if record.get("placement_map"):
-            relative = _relative_name(path, self.input_directory)
+            if not _archive_placement_bound(self.owner, record, self._listing(record)):
+                return []
+            try:
+                relative = Path(path).relative_to(Path(self.input_directory)).as_posix()
+            except ValueError:
+                return []
             original = _archive_placed_member(record, relative, reverse=True)
             prefix = str(record.get("placement") or "").strip("/")
             if prefix:
@@ -4098,13 +4103,15 @@ def _left_out_rule_problems(provenance: dict, rows: list[dict], record: _Encodin
             "that does not name it; a stem two sample rows share; clauses 1 to 3): " + "; ".join(found[:5])]
 
 
-def _archive_placed_member(record: dict, member: str, *, reverse: bool = False) -> str:
-    """Follow exceptional placements without changing the checksum-bound deposited listing."""
-    member = member.replace("\\", "/").strip("/")
-    matches = []
-    for entry in record.get("placement_map") or []:
+def _archive_placement_pairs(record: dict) -> list[tuple[str, str]] | None:
+    """A map is a disjoint bijection of container roots, never a longest-match identity rule."""
+    entries = record.get("placement_map") or []
+    if not isinstance(entries, list):
+        return None
+    pairs: list[tuple[str, str]] = []
+    for entry in entries:
         if not isinstance(entry, dict):
-            return ""
+            return None
         source = str(entry.get("source_path") or "").replace("\\", "/")
         target = str(entry.get("placed_path") or "").replace("\\", "/")
         deposited = str(entry.get("member_path") or "").replace("\\", "/")
@@ -4115,11 +4122,57 @@ def _archive_placed_member(record: dict, member: str, *, reverse: bool = False) 
                        for part in value.split("/"))
                 or source.rsplit("/", 1)[-1] != target.rsplit("/", 1)[-1]
                 or not source.casefold().endswith((".d", ".raw"))):
-            return ""
+            return None
+        for previous_source, previous_target in pairs:
+            for left, right in ((source, previous_source), (target, previous_target)):
+                left, right = left.casefold(), right.casefold()
+                if left == right or left.startswith(right + "/") or right.startswith(left + "/"):
+                    return None
+        pairs.append((source, target))
+    return pairs
+
+
+def _archive_placed_member(record: dict, member: str, *, reverse: bool = False) -> str:
+    """Translate only an unambiguous map; callers independently bind it to archive, listing and root."""
+    pairs = _archive_placement_pairs(record)
+    if pairs is None:
+        return ""
+    member = member.replace("\\", "/").strip("/")
+    for source, target in pairs:
         before, after = (target, source) if reverse else (source, target)
         if member.casefold() == before.casefold() or member.casefold().startswith(before.casefold() + "/"):
-            matches.append((len(before), after + member[len(before):]))
-    return max(matches, default=(0, member))[1]
+            return after + member[len(before):]
+    return member
+
+
+def _archive_placement_bound(owner: dict, record: dict, listing: _ArchiveListing) -> bool:
+    """A placed path alone is no evidence: bind its deposited container and destination independently."""
+    pairs = _archive_placement_pairs(record)
+    if pairs is None or listing.problem:
+        return False
+    root = Path(str(owner.get("input_directory") or ""))
+    workspace = Path(str(owner.get("workspace") or ""))
+    prefix = str(record.get("placement") or "").strip("/")
+    destination = Path(str(record.get("destination") or ""))
+    sha = str(record.get("archive_sha256") or "").casefold()
+    if (not root.is_absolute() or not workspace.is_absolute() or not destination.is_absolute()
+            or _path_key(root) != _path_key(workspace / "raw" / "data")
+            or destination.resolve() != root.joinpath(*prefix.split("/")).resolve()
+            or len(sha) != 64 or any(char not in "0123456789abcdef" for char in sha)
+            or not any(isinstance(item, dict) and str(item.get("sha256") or "").casefold() == sha
+                       and _path_key(item.get("path")) == _path_key(record.get("download_path"))
+                       for item in owner.get("downloads") or [])):
+        return False
+    for entry, (_source, target) in zip(record.get("placement_map") or [], pairs):
+        if (entry.get("archive") != record.get("archive_name")
+                or str(entry.get("member_path") or "").casefold() not in listing.directories
+                or entry.get("reason") != "console_path_limit"):
+            return False
+        try:
+            root.joinpath(*target.split("/")).resolve().relative_to(root.resolve())
+        except (ValueError, OSError):
+            return False
+    return True
 
 
 def _listed_inputs(owner: dict, root: str) -> dict[str, bool]:
@@ -4144,6 +4197,8 @@ def _listed_inputs(owner: dict, root: str) -> dict[str, bool]:
             continue
         listing = _member_listing(owner, item)
         if listing.problem:
+            continue
+        if item.get("placement_map") and not _archive_placement_bound(owner, item, listing):
             continue
         destination = str(item.get("destination") or "").strip()
         for member in sorted(listing.files):
