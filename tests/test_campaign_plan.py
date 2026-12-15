@@ -2657,11 +2657,22 @@ class CuratedChildReplanTests(unittest.TestCase):
                          (excluded[0]["reason"], excluded[0]["unit_key"], excluded[0]["campaign_id"]))
         self.assertIn("parent-DDA", excluded[0]["detail"])
 
-    def test_done_child_in_an_unnamed_campaign_is_not_filtered(self):
+    def test_child_in_an_unnamed_campaign_is_excluded_without_overwriting_its_workspace(self):
         self.own("parent-DDA", "not-selected")
         units, excluded = self.expand({})
-        self.assertEqual(2, len(units))
-        self.assertEqual([], excluded)
+        self.assertEqual(["parent-SWATH"], [item["unit_key"] for item in units])
+        self.assertEqual("not-selected", excluded[0]["campaign_id"])
+        self.assertEqual("parent-DDA", excluded[0]["unit_key"])
+
+    def test_child_skip_requires_an_audit_collector(self):
+        with self.assertRaisesRegex(plan.PlanError, "exclusions collector"):
+            plan._curated_units(self.unit, self.entries, "next", self.states(), None)
+
+    def test_child_exclusion_keeps_the_build_shaped_selection_basis(self):
+        self.unit.pop("pool")
+        self.unit["selection_basis"] = "declared"
+        _, excluded = self.expand(self.states())
+        self.assertEqual("declared", excluded[0]["selection_basis"])
 
     def test_reopened_done_child_is_planned_in_a_new_workspace(self):
         states = self.states()

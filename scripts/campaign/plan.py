@@ -44,7 +44,9 @@ listed with its reason:
 - campaign_workspace: the unit's own workspace was made by an earlier campaign, and the plan was not
   asked to take that campaign's unfinished units again (--replan-from). A campaign's workspaces are
   known by the authorization copy the runner writes into provenance before anything else is written
-  there, so the siblings of a unit a campaign touched are planned as before;
+  there. Curated children use the same ownership guard: an existing child's campaign must be named,
+  its state must permit replanning, and a skipped child is recorded in the exclusions. A child's
+  provenance comes from its own workspace, not the parent's;
 - fragmentation_not_cid_hcd: CID/HCD only (user decision, 2026-10-29). Every reference spectrum is CID/HCD-derived,
   so a unit is excluded where its OWN evidence names another fragmentation method (EAD, OAD, ECD, ETD, EThcD, EID,
   UVPD, IRMPD or the like), read as the ion-mobility option A reads its evidence: the unit's label, its
@@ -2581,22 +2583,27 @@ def _curated_units(
         split = entry["curated_selection"].get("polarity_split")
         key = (curated.polarity_split_key(str(unit["unit_id"]), split["ion_mode"]) if split
                else str(unit["unit_id"]) if child is None else f"{unit['unit_id']}-{child['child_key']}")
+        prior = None
+        if key != str(unit["unit_id"]) and workspace_root is not None:
+            own = workspace_root / str(unit["repository"]) / str(unit["accession"]) / key
+            prior = campaign_of(own) if own.is_dir() else None
         if key != str(unit["unit_id"]):
             completed = next(((campaign, states[key]) for campaign, states in (replan or {}).items()
                               if states.get(key) in NOT_REPLANNED), None)
-            if completed and not reopened:
-                campaign, state = completed
-                if exclusions is not None:
-                    exclusions.append({**_exclusion(unit, ["campaign_workspace"],
-                        detail=f"Child {key} was made by campaign {campaign}, where the unit is {state}"),
-                        "unit_key": key, "campaign_id": campaign})
+            prior_state = (replan or {}).get(prior or "", {}).get(key)
+            foreign = prior and (prior not in (replan or {}) or prior_state is None)
+            if (completed or foreign) and not reopened:
+                if exclusions is None:
+                    raise PlanError(f"Child {key} cannot be skipped without an exclusions collector.")
+                campaign, state = completed or (prior, prior_state)
+                exclusions.append({**_exclusion(unit, ["campaign_workspace"],
+                    detail=f"Child {key} was made by campaign {campaign}, where the unit is {state or 'unknown'}"),
+                    "unit_key": key, "campaign_id": campaign})
                 continue
         item = copy.deepcopy(unit)
         item["unit_key"] = key
         item["workspace_name"] = f"{key}@{campaign_id}" if reopened else key
         if key != str(unit["unit_id"]) and workspace_root is not None:
-            own = workspace_root / str(unit["repository"]) / str(unit["accession"]) / key
-            prior = campaign_of(own) if own.is_dir() else None
             item.pop("replanned_from", None)
             if prior:
                 item["replanned_from"] = {"campaign_id": prior, "state": (replan or {}).get(prior, {}).get(key)}
@@ -2687,7 +2694,8 @@ def archive_too_small(planned: Mapping[str, Any], kinds: Iterable[str], samples:
 def _exclusion(unit: Mapping[str, Any], reasons: list[str], detail: str = "") -> dict[str, Any]:
     record = {
         "unit_id": unit["unit_id"], "repository": unit["repository"], "accession": unit["accession"],
-        "reason": reasons[0], "reasons": reasons, "selection_basis": unit.get("pool"),
+        "reason": reasons[0], "reasons": reasons,
+        "selection_basis": unit.get("pool") or unit.get("selection_basis"),
     }
     if detail:
         record["detail"] = detail
