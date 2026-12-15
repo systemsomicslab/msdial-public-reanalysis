@@ -4154,6 +4154,8 @@ def _archive_placement_bound(owner: dict, record: dict, listing: _ArchiveListing
     for other in owner.get("archive_extractions") or []:
         if other is record:
             continue
+        if not isinstance(other, dict):
+            return False
         other_pairs = _archive_placement_pairs(other)
         if other_pairs is None or any(source.casefold() in sources for source, _target in other_pairs):
             return False
@@ -4185,7 +4187,9 @@ def _archive_placement_bound(owner: dict, record: dict, listing: _ArchiveListing
 def _archive_declaration_problems(manifest: dict) -> list[str]:
     """Independently hold exceptional maps to cross-record identity and the Catalog's archive."""
     records = manifest.get("archive_extractions") or []
-    mapped = [record for record in records if record.get("placement_map")]
+    mapped = [record for record in records if isinstance(record, dict) and record.get("placement_map")]
+    if not mapped:
+        return []
     problems = []
     seen = set()
     for record in mapped:
