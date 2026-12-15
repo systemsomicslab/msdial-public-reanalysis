@@ -304,7 +304,7 @@ launched the agent (`scripts/run-triage-agent.py`), from the harness's own trans
     {"role": "metadata_text", "path": "inputs/AN004552.mwtab.txt", "sha256": "...", "bytes": 0,
      "source_url": "https://www.metabolomicsworkbench.org/rest/study/analysis_id/AN004552/mwtab/txt"}
   ],
-  "skill": {"name": "msdial-unit-triage", "version": "1.3.0", "path": ".claude/skills/msdial-unit-triage/SKILL.md",
+  "skill": {"name": "msdial-unit-triage", "version": "1.4.0", "path": ".claude/skills/msdial-unit-triage/SKILL.md",
             "sha256": "...", "repo_commit": "<40 hex>"},
   "wrapper": {"path": "scripts/run-triage-agent.py", "sha256": "...", "repo_commit": "<40 hex, or null>"},
   "prompt": {"template_path": "prompts/unit-triage-task.v2.md", "template_sha256": "...",
@@ -1440,7 +1440,7 @@ Built:
   `expand-triage-spec.py` 1.1.0; `triage-digest.py` 1.1.0 (MS-level words and method folders); the plan's
   `triage_unit_excluded`.
 
-Built: a `person_answer` with an optional `header_event` can revise a header disagreement. Supply its source with
+Built with skill 1.4.0: a `person_answer` with an optional `header_event` can revise a header disagreement. Supply its source with
 `run-triage-agent.py --header-ledger <ledger.sqlite>` (repeatable). The wrapper opens the ledger read-only, verifies
 the complete event-row fingerprint, reads the unit workspace's preflight and offers sanitized
 `inputs/<unit>/r<N>/header.json` as `raw_header_facts`, bound byte for byte in every revised unit's record. The file
