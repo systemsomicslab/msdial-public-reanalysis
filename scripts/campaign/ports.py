@@ -1134,6 +1134,20 @@ class CatalogPort:
             return {"ok": True, **result}
         return {"ok": False, "reason": "not_recorded", "detail": result.get("message")}
 
+    def regate_run(self, run_id: str) -> dict[str, Any]:
+        """Read an existing run without initializing or migrating the Catalog."""
+        db = sqlite3.connect(Path(self.database).as_uri() + '?mode=ro', uri=True)
+        try:
+            db.row_factory = sqlite3.Row
+            row = db.execute('SELECT * FROM analysis_run WHERE run_id=?', (run_id,)).fetchone()
+        finally:
+            db.close()
+        if row is None:
+            raise ValueError('Re-gate refuses to create a Catalog run.')
+        result = dict(row)
+        result['provenance'] = json.loads(result.pop('provenance_json') or '{}')
+        return result
+
     def copy_handoff(self, response: Mapping[str, Any], destination: Path) -> dict[str, Any]:
         return copy_handoff(response, destination)
 

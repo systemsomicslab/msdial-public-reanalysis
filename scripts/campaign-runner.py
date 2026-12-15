@@ -64,7 +64,8 @@ THE ORDER OF USE
         append only and hash chained; refused, writing nothing, where the file on disk is not a prefix of it.
     python scripts/campaign-runner.py regate --campaign ID --unit KEY [--unit KEY ...] --gate-commit COMMIT
         run only the named commit's gate on explicitly named done units, append a verdict and per-unit
-        campaign-record supplement, and leave every old verdict, terminal reason and Catalog run record unchanged.
+        campaign-record supplement, and preserve every old verdict. Terminal/Catalog terms remain unchanged
+        unless the author explicitly selects --update-terminal-catalog for a passing outputs_produced unit.
         See docs/regate.md. This never runs or resumes the campaign.
 
 THE WORKSPACE ROOT IS NAMED, NEVER ASSUMED (2026-10-24). Every command takes it from --workspace-root (an option
@@ -1096,17 +1097,19 @@ def command_recheck_held(args: argparse.Namespace) -> int:
 
 
 def command_regate(args: argparse.Namespace) -> int:
-    """Append a new done-unit verdict from committed gate bytes; never resume or change a terminal record."""
-    from campaign import regate
+    """Append a done-unit verdict; terminal/Catalog updates require explicit author opt-in."""
+    from campaign import regate, ports
 
     regate._component(args.campaign)
     path = _approved_ledger(args)
+    libraries = ports.load_resources(args.resources or DEFAULT_RESOURCES)['libraries']
     with regate.gate_snapshot(args.gate_repo, args.gate_commit) as (script, commit):
-        from campaign.ledger import Ledger
-        with Ledger(path) as book:
+        with regate.RegateLedger(path, update_terminal_catalog=args.update_terminal_catalog) as book:
+            catalog = ports.CatalogPort(book.campaign()['catalog_database']) if args.update_terminal_catalog else None
             results = regate.record(book, args.unit, workspace_root=args.workspace_root, script=script,
-                                    gate_commit=commit, now=_now(), timeout=args.timeout)
-    _print({"reason": "regate", "terminal_updated": False, "catalog_updated": False, "units": results})
+                                    gate_commit=commit, now=_now(), timeout=args.timeout, libraries=libraries,
+                                    update_terminal_catalog=args.update_terminal_catalog, catalog=catalog)
+    _print({"reason": "regate", "units": results})
     return EXIT_OK
 
 
@@ -1429,13 +1432,16 @@ def parser() -> argparse.ArgumentParser:
     recheck.set_defaults(handler=command_recheck_held)
 
     regate = commands.add_parser("regate", help="append a named done unit's verdict from a named gate commit; "
-                                "never run/resume the campaign or update terminal/Catalog records")
+                                "never run/resume the campaign; terminal/Catalog updates require explicit opt-in")
     regate.add_argument("--campaign", required=True)
     regate.add_argument("--unit", action="append", required=True, help="exact done unit key (repeatable); never all")
     regate.add_argument("--gate-commit", required=True, help="named code commit to export and execute, not working bytes")
     regate.add_argument("--gate-repo", type=Path, default=Path(__file__).resolve().parents[1],
                         help="Git repository containing the named gate commit (default: this code repository)")
     regate.add_argument("--timeout", type=float, default=1200.0, help="per-unit gate timeout, seconds")
+    regate.add_argument('--resources', default=str(DEFAULT_RESOURCES), help='local resource map for redaction, as run')
+    regate.add_argument('--update-terminal-catalog', action='store_true',
+                        help='author opt-in: passing outputs_produced units become completed and update existing Catalog run')
     regate.set_defaults(handler=command_regate)
 
     revoke = commands.add_parser("revoke", help="revoke the campaign's approval")
