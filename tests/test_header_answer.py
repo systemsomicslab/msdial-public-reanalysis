@@ -29,6 +29,11 @@ verify = load("header_answer_verify", "verify-decision-log.py")
 
 
 class HeaderAnswerTests(unittest.TestCase):
+    def test_header_event_does_not_change_required_fields(self):
+        self.assertEqual(curated.REVIEW_LOG_KINDS["person_answer"],
+                         ("by", "question_code", "answer", "channel"))
+        self.assertEqual(curated.REVIEW_LOG_OPTIONAL_FIELDS["person_answer"], ("header_event",))
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

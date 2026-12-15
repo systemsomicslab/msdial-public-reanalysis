@@ -198,7 +198,8 @@ def check_review_log(report: Report, accession: Accession, ledger: list[dict[str
             report.add("error", "L-ENTRY", where, f"line {index} is of kind {kind!r}, which the review log does not keep "
                        f"({', '.join(curated.REVIEW_LOG_KINDS)})", index)
             continue
-        extra = sorted(set(entry) - {"seq", "at", "kind", "decision_id", "prev_sha256"} - set(fields))
+        extra = sorted(set(entry) - {"seq", "at", "kind", "decision_id", "prev_sha256"} - set(fields)
+                       - set(curated.REVIEW_LOG_OPTIONAL_FIELDS.get(kind, ())))
         if extra:
             report.add("error", "L-ENTRY", where, f"line {index} ({kind}) carries {', '.join(extra)}, outside its kind's "
                        f"fields ({', '.join(fields)})", index)
