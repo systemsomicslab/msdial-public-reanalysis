@@ -1,6 +1,7 @@
 """Portable, byte-bound header facts from synthetic read-only sources."""
 import contextlib
 import hashlib
+import importlib.util
 import json
 import sqlite3
 import sys
@@ -36,6 +37,40 @@ def fixture(root, unit="AN004454", seq=1):
 
 
 class FactsTests(unittest.TestCase):
+    def test_relative_identities_survive_helper_and_wrapper_bytes(self):
+        spec = importlib.util.spec_from_file_location("header_scrubber", Path(__file__).resolve().parents[1] / "scripts/run-triage-agent.py")
+        wrapper = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = wrapper
+        spec.loader.exec_module(wrapper)
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger, _, source = fixture(Path(tmp))
+            names = ["EZH2/ESI (+)/A677G_1.mzML", "EZH2/ESI (-)/A677G_1_neg.mzML", "dir (1)/f.mzML",
+                     "dir (+)/Users/f.mzML", "dir (-)/home/f.mzML"]
+            record = json.loads(source.read_bytes())[0]
+            records, files = [], []
+            for name in names:
+                item = json.loads(json.dumps(record))
+                item["source"]["filePath"] = str(source.parents[1] / "raw/data" / name)
+                item["acquisition"]["method"]["evidence"] = "Observed /private/data; file:///private/data; C:\\private\\data"
+                records.append(item)
+                files.append({"file": name, "member_path": name})
+            source.write_text(json.dumps(records))
+            with contextlib.closing(sqlite3.connect(ledger)) as c, c:
+                c.execute("UPDATE campaign_event SET detail_json=?", (json.dumps({"verdict": "disagree", "reason": QUESTION, "files": files}),))
+            binding = read_event(ledger, 1, "AN004454")[0]
+            data, _, _ = header_facts(ledger, binding, "AN004454")
+            scrub = wrapper.Scrubber.for_session(Path(tmp), ())
+            released = (json.dumps(scrub.value(json.loads(data)), indent=1) + "\n").encode()
+            for content in (data, released):
+                facts = json.loads(content)
+                self.assertEqual([f["event"]["member_path"] for f in facts["files"]], names)
+                self.assertEqual([f["event"]["file"] for f in facts["files"]], names)
+                self.assertEqual(scrub.found(content.decode()), [])
+            for absolute in ("/private/data", "text /private/data", "file:///private/data", r"C:\private\data", r"\\nas\private\data"):
+                self.assertNotEqual(scrub.text(absolute), absolute)
+            for name in names:
+                self.assertEqual(scrub.text(name), name)
+
     def test_helper_removes_spaced_profile_path_and_individual_operator_words(self):
         with tempfile.TemporaryDirectory() as tmp:
             ledger, binding, source = fixture(Path(tmp))

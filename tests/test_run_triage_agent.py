@@ -695,6 +695,35 @@ class RevisionTests(WrapperCase):
         self.assertEqual(code, 0, summary)
         self.assertEqual(list(folder.rglob("header.json")), [])
 
+    def test_retry_header_binding_and_corruption_are_checked(self):
+        from test_header_facts import fixture
+        from header_evidence import QUESTION
+        self.assertEqual(self.run_wrapper("ok")[0], 0)
+        ledger, binding, source = fixture(self.tmp / "headers")
+        folder = self.triage_dir()
+        entry = curated.append_review_log(folder, "person_answer", sha((folder / f"{self.UNIT}.json").read_bytes()),
+            rta.now(), by="Synthetic Reviewer", question_code=QUESTION, answer="Clarify rationale.",
+            channel="test", header_event=binding)
+        args = ("--revise", f"{self.UNIT}={entry['seq']}", "--header-ledger", str(ledger), "--dry-run")
+        self.assertEqual(self.run_wrapper("ok", *args)[0], 0)
+        header = folder / f"inputs/{self.UNIT}/r1/header.json"
+        valid = header.read_bytes()
+        for corrupt in (b"{", b"[]", json.dumps({"header_event": binding}).encode()):
+            header.write_bytes(corrupt)
+            code, [summary] = self.run_wrapper("ok", *args)
+            self.assertEqual(code, 3, summary)
+            self.assertIn("prior header.json is corrupt", str(summary))
+        prior = json.loads(valid)
+        prior["header_event"]["seq"] += 1
+        prior["preflight_sha256"] = "0" * 64
+        header.write_text(json.dumps(prior))
+        code, [summary] = self.run_wrapper("ok", *args)
+        self.assertEqual(code, 0, summary)
+        source.write_bytes(source.read_bytes() + b" ")
+        code, [summary] = self.run_wrapper("ok", *args)
+        self.assertEqual(code, 3, summary)
+        self.assertIn("preflight changed", str(summary))
+
     def set_spec(self, change) -> None:
         specs = json.loads(self.specs.read_text(encoding="utf-8"))
         change(specs["ST002747"]["units"][self.UNIT])

@@ -302,7 +302,8 @@ _DRIVE_PATH = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:" + _SEP + r"(?:[^\\/\r\n\t\
                          r"[^\\/\s\"'<>|*?:,;)\]}]*")
 _UNC_PATH = re.compile(r"(?<![A-Za-z0-9:])(?:\\\\\\\\|\\\\)[A-Za-z0-9._$-]+(?:" + _SEP + r"[^\\/\s\"'<>|*?:,;)\]}]+)+")
 # A POSIX home or user profile path (/home/<name>/..., /Users/<name>/...), which the release check refuses as well.
-_PROFILE_PATH = re.compile(r"(?<![A-Za-z0-9._~-])/(?:home|Users)/[^/\s\"'<>|*?:,;)\]}]+(?:/[^/\s\"'<>|*?:,;)\]}]*)*")
+_PROFILE_PATH = re.compile(r"(?<!\S)/(?!/)[^\s\"'<>|*?:,;]+")
+_FILE_PATH = re.compile(r"file:/+[^\r\n,;\"<>]+", re.IGNORECASE)
 
 
 def _term_kept(term: str) -> bool:
@@ -348,6 +349,7 @@ class Scrubber:
         for prefix, relative in self.roots:
             out = re.sub(re.escape(prefix) + r"(?=" + _SEP + r"|\b|$)", lambda _m, r=relative: r, out,
                          flags=re.IGNORECASE)
+        out = _FILE_PATH.sub(lambda m: "<external>/" + _basename(m.group(0)), out)
         out = _DRIVE_PATH.sub(lambda m: "<external>/" + _basename(m.group(0)), out)
         out = _UNC_PATH.sub(lambda m: "<external>/" + _basename(m.group(0)), out)
         return _PROFILE_PATH.sub(lambda m: "<external>/" + _basename(m.group(0)), out)
@@ -1799,16 +1801,32 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
             from header_evidence import header_facts
             binding = cause["header_event"]
             prior_header = folder / "header.json"
-            expected = json.loads(prior_header.read_bytes())["preflight_sha256"] if prior_header.is_file() else None
+            expected = None
+            if prior_header.is_file():
+                try:
+                    prior = json.loads(prior_header.read_bytes())
+                    if not isinstance(prior, dict):
+                        raise ValueError("expected a header object")
+                    if prior.get("header_event") == binding:
+                        expected = prior.get("preflight_sha256")
+                        if not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", expected):
+                            raise ValueError("missing or invalid preflight_sha256")
+                    else:
+                        summary["notes"].append("prior header binding differs; its preflight hash is not reused")
+                except (OSError, ValueError) as error:
+                    raise WrapperError(f"prior header.json is corrupt or unreadable: {error}") from error
             candidates = []
+            refusals = []
             for ledger in options.header_ledgers:
                 try:
                     candidates.append(header_facts(ledger, binding, unit, expected,
                                                    redact_terms=operator_terms(options.redact_terms)))
                 except (OSError, ValueError) as error:
-                    summary["notes"].append(f"header input refused: {type(error).__name__}")
+                    refusals.append(str(error))
+                    summary["notes"].append(f"header input refused: {error}")
             if len(candidates) != 1:
-                raise WrapperError("header_event needs exactly one matching --header-ledger with unchanged event and preflight")
+                raise WrapperError("header_event needs exactly one matching --header-ledger with unchanged event and preflight: "
+                                   + ("; ".join(refusals) or f"{len(candidates)} matching ledgers"))
             header, source, fingerprint = candidates[0]
             header_sources.append((source, fingerprint))
         if folder.exists():

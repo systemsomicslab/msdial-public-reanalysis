@@ -1448,8 +1448,12 @@ the complete event-row fingerprint, reads the unit workspace's preflight and off
 records the preflight SHA-256; missing or changed sources refuse acceptance. Both units' facts are offered and bound
 when several units are revised together. Cite them as `raw_header` only in `post_preflight`.
 
-Skill version 1.4.0 overlaps PR #70: whichever merges second must rebase and take the next skill version. P5 also
-touches the revision preparation changed independently by P3; rebase if P3 merges first, without bundling P3 here.
+Conservative defaults: an answer to `triage_header_disagreement` does not settle `folder_header_disagreement`
+(T-HEADER) or `ms1_only`. Each needs a separate person answer; header facts do not authorize clearing either flag.
+A revision that tries may fail T-HEADER after its cause is spent. The single-cause model is unchanged: one cause
+revises once. Each stage4b held study has two polarity-child events (747/754, 923/926, 998/1001), so its route requires
+two answers and two revisions, one per event. A prior retry header pins the preflight hash only if its `header_event`
+matches the current binding; corrupt prior headers and changed bound preflights refuse with a reason.
 
 To build:
 - the pilot replay of the token diet (no download): ST002747, ST002798 and ST002283 triaged again into a new pilot

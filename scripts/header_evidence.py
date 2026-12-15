@@ -117,7 +117,7 @@ def header_facts(ledger: Path, binding: dict[str, Any], unit: str,
         # A Windows profile path can contain spaces: never leave the surname and tail behind.
         value = re.sub(r'(?:[A-Za-z]:[\\/]|file:/+|\\\\)[^\r\n,;"<>]+', "<path>", value)
         value = re.sub(r"[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}", "<email>", value)
-        value = re.sub(r"(?<![\w.])/(?!/)[^\s,;]+", "<path>", value)
+        value = re.sub(r"(?<!\S)/(?!/)[^\s,;]+", "<path>", value)
         for name in sorted(names, key=len, reverse=True):
             if name:
                 value = re.sub(r"(?<![A-Za-z])" + re.escape(name) + r"(?![A-Za-z])", "<operator>", value, flags=re.I)
