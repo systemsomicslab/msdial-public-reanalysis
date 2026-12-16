@@ -2663,6 +2663,8 @@ class CuratedChildReplanTests(unittest.TestCase):
         self.assertEqual(["parent-SWATH"], [item["unit_key"] for item in units])
         self.assertEqual("not-selected", excluded[0]["campaign_id"])
         self.assertEqual("parent-DDA", excluded[0]["unit_key"])
+        self.assertIn("made by campaign not-selected", excluded[0]["detail"])
+        self.assertNotIn("unknown", excluded[0]["detail"])
 
     def test_child_skip_requires_an_audit_collector(self):
         with self.assertRaisesRegex(plan.PlanError, "exclusions collector"):
@@ -2677,10 +2679,12 @@ class CuratedChildReplanTests(unittest.TestCase):
     def test_reopened_done_child_is_planned_in_a_new_workspace(self):
         states = self.states()
         self.own("parent-DDA", "test-campaign")
+        self.unit["replanned_from"] = {"campaign_id": "older", "state": "split_done"}
         units, excluded = self.expand(states, {"parent": {"reason_code": "synthetic_fix"}})
         done = next(unit for unit in units if unit["unit_key"] == "parent-DDA")
         self.assertEqual("parent-DDA@synthetic-next", done["workspace_name"])
         self.assertEqual("done", done["reopened_from"]["state"])
+        self.assertEqual("test-campaign", done["reopened_from"]["campaign_id"])
         self.assertEqual([], excluded)
 
     def test_parent_older_campaign_does_not_override_child_workspace_provenance(self):
@@ -2692,6 +2696,17 @@ class CuratedChildReplanTests(unittest.TestCase):
         self.assertEqual(["parent-SWATH"], [unit["unit_key"] for unit in units])
         self.assertEqual("test-campaign", units[0]["replanned_from"]["campaign_id"])
         self.assertEqual("parent-DDA", excluded[0]["unit_key"])
+
+    def test_reopened_children_without_workspaces_keep_parent_origin(self):
+        origin = {"campaign_id": "older", "state": "split_done"}
+        self.unit["replanned_from"] = origin
+        units, excluded = self.expand({"older": {"parent": "split_done"}},
+                                      {"parent": {"reason_code": "synthetic_fix"}})
+        self.assertEqual(2, len(units))
+        self.assertEqual([], excluded)
+        for unit in units:
+            self.assertEqual({**origin, "reason_code": "synthetic_fix"}, unit["reopened_from"])
+            self.assertNotIn("replanned_from", unit)
 
     def test_unit_without_children_keeps_the_same_canonical_payload(self):
         entry = {"child": None, "curated_selection": {}, "class_on_triaged_rows": {}}

@@ -12,6 +12,9 @@ The parent guard, revoked-approval prerequisite and --reopen behavior are unchan
 In particular, child expansion retains the existing parent-level reopen handling,
 including its legacy bypass for a child in a running NOT_REPLANNED state. This
 change does not grant permission to reopen a live run or alter its state.
+When a reopened child has no workspace of its own, reopened_from preserves the
+parent's recorded campaign and state. An existing child's own origin takes
+precedence. This provenance fallback does not assign a parent workspace to the child.
 
 Development approval of this safety rule is not a campaign plan, execution
 approval or runtime person answer. The end-to-end regression uses a synthetic

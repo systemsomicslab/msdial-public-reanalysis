@@ -2596,13 +2596,16 @@ def _curated_units(
                 if exclusions is None:
                     raise PlanError(f"Child {key} cannot be skipped without an exclusions collector.")
                 campaign, state = completed or (prior, prior_state)
+                detail = (f"Child {key} was made by campaign {campaign}, where the unit is {state}"
+                          if state is not None else f"Child {key} was made by campaign {campaign}")
                 exclusions.append({**_exclusion(unit, ["campaign_workspace"],
-                    detail=f"Child {key} was made by campaign {campaign}, where the unit is {state or 'unknown'}"),
+                    detail=detail),
                     "unit_key": key, "campaign_id": campaign})
                 continue
         item = copy.deepcopy(unit)
         item["unit_key"] = key
         item["workspace_name"] = f"{key}@{campaign_id}" if reopened else key
+        parent_origin = item.get("replanned_from") or {}
         if key != str(unit["unit_id"]) and workspace_root is not None:
             item.pop("replanned_from", None)
             if prior:
@@ -2630,9 +2633,10 @@ def _curated_units(
                                       if sibling else None,
                                       **({"partner_unit_id": split["partner_unit_id"]} if own else {})}
         if reopened:
-            prior = (item.get("replanned_from") or {}).get("campaign_id")
+            origin = item.get("replanned_from") or parent_origin
+            prior = origin.get("campaign_id")
             item["reopened_from"] = {"campaign_id": prior,
-                                     "state": (replan or {}).get(prior or "", {}).get(key),
+                                     "state": (replan or {}).get(prior or "", {}).get(key, origin.get("state")),
                                      **dict(reopened)}
         out.append(item)
     return out
