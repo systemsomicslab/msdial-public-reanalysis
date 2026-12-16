@@ -8,6 +8,65 @@ from test_verify_input_lineage import LineageUnit, verifier
 
 
 class ArchivePlacementGateTests(unittest.TestCase):
+    def assert_both_refuse(self, unit, detail):
+        report = verifier.Report(unit.root)
+        verifier.check_analysis_inputs_are_the_inputs(report, unit.manifest, "", [], "")
+        self.assertEqual(verifier.FAIL, report.checks[0].status)
+        self.assertIn(detail, report.checks[0].detail)
+        self.assertEqual(verifier.FAIL, unit.sum1().status)
+        self.assertIn(detail, unit.sum1().detail)
+
+    def test_omissions_independently_refuse_without_any_placement_map(self):
+        for location in ("record", "metadata"):
+            for relation in ("equal", "parent", "child"):
+                with self.subTest(location=location, relation=relation), tempfile.TemporaryDirectory() as root:
+                    unit = LineageUnit(root)
+                    container = "deep/sample.d"
+                    omitted = container if relation == "equal" else (
+                        "deep" if relation == "parent" else container + "/AcqData/method.m")
+                    a = unit.archive("a.zip", {}, listed={container + "/AcqData/method.m/data": b"method"})
+                    b = unit.archive("b.zip", {container + "/AcqData/MSScan.bin": b"scan"})
+                    unit.container_input(container, b)
+                    entry = {"archive": "a.zip", "source_path": omitted, "member_path": omitted,
+                             "reason": "not_kept_overlong", "files": 1}
+                    if location == "record":
+                        unit.manifest["archive_extractions"][0]["omitted_members"] = [entry]
+                        self.assertEqual({}, verifier._listed_inputs(
+                            {**unit.manifest, "downloads": [], "archive_extractions": [unit.manifest["archive_extractions"][0]]},
+                            str(unit.data)))
+                    else:
+                        unit.manifest["project"]["repository_metadata"] = {"archive_placements": {"omitted": [entry]}}
+                    self.assert_both_refuse(unit, "omitted archive")
+
+    def test_omission_intersects_other_delivery_even_without_lineage_input(self):
+        with tempfile.TemporaryDirectory() as root:
+            unit = LineageUnit(root)
+            unit.archive("a.zip", {}, listed={"deep/sample.d/method.m/data": b"method"})
+            unit.archive("b.zip", {"deep/sample.d/MSScan.bin": b"scan"})
+            unit.manifest["archive_extractions"][0]["omitted_members"] = [
+                {"archive": "a.zip", "source_path": "deep/sample.d"}]
+            self.assertIn("omitted archive", " ".join(verifier._archive_declaration_problems(unit.manifest)))
+
+    def test_unrelated_omission_does_not_refuse_whole_kept_method(self):
+        with tempfile.TemporaryDirectory() as root:
+            unit, record, original, placed = self.fixture(root)
+            record["omitted_members"] = [{"archive": "bundle.zip", "source_path": "other.d"}]
+            self.assertEqual([], verifier._archive_declaration_problems(unit.manifest))
+            self.assertNotEqual(verifier.FAIL, unit.sum1().status)
+
+    def test_short_namespace_cannot_be_delivered_naturally_by_another_archive(self):
+        with tempfile.TemporaryDirectory() as root:
+            unit, record, original, placed = self.fixture(root)
+            unit.archive("other.zip", {placed + "/extra": b"intruder"})
+            self.assert_both_refuse(unit, "namespace collision")
+
+    def test_omitted_reverse_mapped_input_is_independently_refused(self):
+        with tempfile.TemporaryDirectory() as root:
+            unit, record, original, placed = self.fixture(root)
+            unit.manifest["project"]["repository_metadata"] = {"archive_placements": {"omitted": [
+                {"archive": "other.zip", "source_path": original}]}}
+            self.assert_both_refuse(unit, "omitted archive")
+
     def fixture(self, root):
         unit = LineageUnit(root)
         original = "deposited/deep/sample.d"

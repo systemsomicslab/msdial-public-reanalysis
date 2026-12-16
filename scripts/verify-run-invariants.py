@@ -1701,6 +1701,12 @@ def check_checksum_coverage(report: Report, provenance: dict | None, reason: str
             return
         inherited_from = str((provenance.get("split_from") or {}).get("analysis_unit_id") or "")
     subject, rows_of = _checksum_subject(provenance, owner)
+    placement_problems = list(dict.fromkeys(problem for manifest in (owner, subject)
+                                           for problem in _archive_declaration_problems(manifest)))
+    if placement_problems:
+        report.add("SUM-1", stage, title, FAIL, "; ".join(placement_problems),
+                   inherited_from=inherited_from, lineage_rows_of=rows_of)
+        return
     if not isinstance(owner.get("allowlist_checksum_validation"), dict) or not isinstance(
         subject.get("input_candidates"), list
     ):
@@ -4188,9 +4194,47 @@ def _archive_declaration_problems(manifest: dict) -> list[str]:
     """Independently hold exceptional maps to cross-record identity and the Catalog's archive."""
     records = manifest.get("archive_extractions") or []
     mapped = [record for record in records if isinstance(record, dict) and record.get("placement_map")]
-    if not mapped:
+    metadata = (manifest.get("project") or {}).get("repository_metadata") or {}
+    omissions = (metadata.get("archive_placements") or {}).get("omitted") or []
+    if not mapped and not omissions and not any(isinstance(record, dict) and record.get("omitted_members")
+                                              for record in records):
         return []
     problems = []
+    root = str(manifest.get("input_directory") or "")
+
+    def intersects(left, right):
+        left, right = left.replace("\\", "/").strip("/").casefold(), right.replace("\\", "/").strip("/").casefold()
+        return bool(left and right and (left == right or left.startswith(right + "/") or right.startswith(left + "/")))
+
+    delivered = []
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        listing = _member_listing(manifest, record)
+        prefix = str(record.get("placement") or "").strip("/")
+        for member in listing.files if not listing.problem else []:
+            natural = "/".join(part for part in (prefix, listing.names.get(member, member)) if part)
+            delivered.append((record, natural, _archive_placed_member(record, natural)))
+    inputs = [_aif_input_key(str(row.get("path") or ""), root) for row in _lineage_rows(manifest)]
+    inputs += [_archive_placed_member(record, path, reverse=True) for path in list(inputs) for record in mapped]
+    omitted = list(omissions)
+    for record in records:
+        if isinstance(record, dict):
+            omitted.extend(record.get("omitted_members") or [])
+    for entry in omitted:
+        source = str(entry.get("source_path") or "") if isinstance(entry, dict) else ""
+        if not source:
+            problems.append("invalid omitted archive member")
+        elif any(intersects(source, path) for path in inputs) or any(
+                str(record.get("archive_name") or "").casefold() != str(entry.get("archive") or "").casefold()
+                and (intersects(source, natural) or intersects(source, placed))
+                for record, natural, placed in delivered):
+            problems.append("omitted archive source intersects delivered input/container: " + source)
+    for record in mapped:
+        for _source, target in _archive_placement_pairs(record) or []:
+            namespace = target.split("/")[0]
+            if any(other is not record and intersects(namespace, natural) for other, natural, _placed in delivered):
+                problems.append("cross-record archive short namespace collision: " + namespace)
     seen = set()
     for record in mapped:
         pairs = _archive_placement_pairs(record)
@@ -4235,6 +4279,8 @@ def _listed_inputs(owner: dict, root: str) -> dict[str, bool]:
     companion is none). A container the rule ranks no encoding of, one outside the data root, and a listing that
     cannot be read give nothing."""
     found: dict[str, tuple[str, bool]] = {}
+    metadata = (owner.get("project") or {}).get("repository_metadata") or {}
+    omissions = (metadata.get("archive_placements") or {}).get("omitted") or []
 
     def add(relative: str, archived: bool = False) -> None:
         if relative and not relative.startswith("../") and relative != ".." and not os.path.isabs(relative) \
@@ -4257,6 +4303,13 @@ def _listed_inputs(owner: dict, root: str) -> dict[str, bool]:
                 continue
             relative = (_aif_input_key(os.path.join(destination, container.replace("/", os.sep)), root)
                         if destination and root else container)
+            if any(isinstance(entry, dict) and (relative.casefold() == str(entry.get("source_path") or "").casefold()
+                   or relative.casefold().startswith(str(entry.get("source_path") or "").casefold() + "/")
+                   or str(entry.get("source_path") or "").casefold().startswith(relative.casefold() + "/"))
+                   for entry in [*(item.get("omitted_members") or []),
+                                 *(entry for entry in omissions if isinstance(entry, dict)
+                                   and entry.get("archive") == item.get("archive_name"))]):
+                continue
             add(_archive_placed_member(item, relative), archived=True)
     for item in owner.get("downloads") or []:
         if not isinstance(item, dict) or not str(item.get("path") or "").strip() or _is_archive_download(item):
