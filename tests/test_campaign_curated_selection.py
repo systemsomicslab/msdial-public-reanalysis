@@ -244,6 +244,41 @@ class PlanFromTriageTests(_Root):
         self.assertEqual(reasons.get("AN004454"), curated.TRIAGE_MEMBER_UNRESOLVED)
         self.assertNotIn("AN004454", [unit["unit_key"] for unit in manifest["units"]])
 
+    def test_build_manifest_filters_done_child_and_preserves_failed_sibling_provenance(self) -> None:
+        docs = te.build_good(ACCESSION)
+        parent = UNITS[0]
+        triage = docs[parent]
+        members = [row["member_path"] for row in triage["rows"] if row.get("member_path")]
+        self.assertGreaterEqual(len(members), 2)
+        middle = len(members) // 2
+        technical = triage["unit_technical"]
+        triage["children"] = [
+            {"child_key": key, "ion_mode": technical["ion_mode"],
+             "acquisition_mode": technical["acquisition_mode"], "member_paths": paths}
+            for key, paths in (("a", members[:middle]), ("b", members[middle:]))]
+        done, failed = f"{parent}-a", f"{parent}-b"
+        world = campaign_fakes.World(self.root, [done, failed])
+        with world.open() as book:
+            book.connection.execute("UPDATE unit SET state='done', terminal_reason='outputs_produced' WHERE unit_key=?", (done,))
+            book.connection.execute("UPDATE unit SET state='failed', terminal_reason='download_failed' WHERE unit_key=?", (failed,))
+            book.revoke("approval-1", "Synthetic Tester", "synthetic replan", "2026-12-15T00:00:00+00:00")
+        for key in (done, failed):
+            directory = self.workspace_root / "metabolomics_workbench" / ACCESSION / key / "provenance"
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "campaign-authorization.json").write_text(json.dumps(
+                {"schema": plan.AUTHORIZATION_SCHEMA, "campaign_id": "test-campaign"}), encoding="utf-8")
+        triage_root = write_triage(self.root, docs)
+        states = plan.replan_states(self.workspace_root, ["test-campaign"])
+        manifest = self.manifest(triage_root, replan=states)
+        units = {item["unit_key"]: item for item in manifest["units"]}
+        self.assertNotIn(done, units)
+        self.assertEqual({"campaign_id": "test-campaign", "state": "failed"}, units[failed]["replanned_from"])
+        excluded = next(item for item in manifest["exclusions"] if item.get("unit_key") == done)
+        self.assertEqual(("campaign_workspace", "test-campaign", "declared"),
+                         (excluded["reason"], excluded["campaign_id"], excluded["selection_basis"]))
+        foreign = self.manifest(triage_root, replan={})
+        self.assertTrue({done, failed}.isdisjoint({item["unit_key"] for item in foreign["units"]}))
+
     def test_reopen_plans_only_the_listed_done_units_into_workspaces_of_their_own(self) -> None:
         world = campaign_fakes.World(self.root, ["AN004456", "AN004457"])  # analysis\_campaigns\test-campaign
         with world.open() as book:

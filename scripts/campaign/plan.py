@@ -44,7 +44,9 @@ listed with its reason:
 - campaign_workspace: the unit's own workspace was made by an earlier campaign, and the plan was not
   asked to take that campaign's unfinished units again (--replan-from). A campaign's workspaces are
   known by the authorization copy the runner writes into provenance before anything else is written
-  there, so the siblings of a unit a campaign touched are planned as before;
+  there. Curated children use the same ownership guard: an existing child's campaign must be named,
+  its state must permit replanning, and a skipped child is recorded in the exclusions. A child's
+  provenance comes from its own workspace, not the parent's;
 - fragmentation_not_cid_hcd: CID/HCD only (user decision, 2026-10-29). Every reference spectrum is CID/HCD-derived,
   so a unit is excluded where its OWN evidence names another fragmentation method (EAD, OAD, ECD, ETD, EThcD, EID,
   UVPD, IRMPD or the like), read as the ion-mobility option A reads its evidence: the unit's label, its
@@ -2316,13 +2318,16 @@ def build_manifest(
             # Downloaded and kept, never run: no curated selection, the handoff's whole file list (2026-11-19).
             units[-1]["download_only"] = held[str(unit["unit_id"])]
         elif triage_dir is not None:
-            units[-1:] = _curated_units(units[-1], triaged.get(unit["unit_id"]) or [], campaign_id, replan, reopen)
+            units[-1:] = _curated_units(units[-1], triaged.get(unit["unit_id"]) or [], campaign_id, replan, reopen,
+                                        workspace_root=workspace_root, exclusions=excluded)
     for order_index, unit in enumerate(units):
         unit["order_index"] = order_index
     used_groups = []
     for group in group_order:
         item = groups[group]
         members = [unit.get("unit_key", unit["unit_id"]) for unit in units if unit["group_id"] == group]
+        if not members:
+            continue
         used_groups.append({
             "group_id": group,
             "unit_ids": members,
@@ -2566,6 +2571,7 @@ def _plan_from_triage(
 def _curated_units(
     unit: dict[str, Any], entries: Sequence[Mapping[str, Any]], campaign_id: str,
     replan: Mapping[str, Mapping[str, str]] | None, reopen: Mapping[str, Mapping[str, Any]] | None,
+    *, workspace_root: Path | None = None, exclusions: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """The campaign units one triaged Catalog unit becomes: itself, or one per child (<unit_id>-<child_key>), each
     with its curated_selection, its Class cut to the kept rows, and its workspace's name. A reopened unit's workspace
@@ -2577,9 +2583,33 @@ def _curated_units(
         split = entry["curated_selection"].get("polarity_split")
         key = (curated.polarity_split_key(str(unit["unit_id"]), split["ion_mode"]) if split
                else str(unit["unit_id"]) if child is None else f"{unit['unit_id']}-{child['child_key']}")
+        prior = None
+        if key != str(unit["unit_id"]) and workspace_root is not None:
+            own = workspace_root / str(unit["repository"]) / str(unit["accession"]) / key
+            prior = campaign_of(own) if own.is_dir() else None
+        if key != str(unit["unit_id"]):
+            completed = next(((campaign, states[key]) for campaign, states in (replan or {}).items()
+                              if states.get(key) in NOT_REPLANNED), None)
+            prior_state = (replan or {}).get(prior or "", {}).get(key)
+            foreign = prior and (prior not in (replan or {}) or prior_state is None)
+            if (completed or foreign) and not reopened:
+                if exclusions is None:
+                    raise PlanError(f"Child {key} cannot be skipped without an exclusions collector.")
+                campaign, state = completed or (prior, prior_state)
+                detail = (f"Child {key} was made by campaign {campaign}, where the unit is {state}"
+                          if state is not None else f"Child {key} was made by campaign {campaign}")
+                exclusions.append({**_exclusion(unit, ["campaign_workspace"],
+                    detail=detail),
+                    "unit_key": key, "campaign_id": campaign})
+                continue
         item = copy.deepcopy(unit)
         item["unit_key"] = key
         item["workspace_name"] = f"{key}@{campaign_id}" if reopened else key
+        parent_origin = item.get("replanned_from") or {}
+        if key != str(unit["unit_id"]) and workspace_root is not None:
+            item.pop("replanned_from", None)
+            if prior:
+                item["replanned_from"] = {"campaign_id": prior, "state": (replan or {}).get(prior, {}).get(key)}
         # The name Interactive meets as workspace_unit_key at the download (a child's, a reopened unit's): one it would
         # refuse is refused here, before a person approves it (WS0 low, 2026-11-17).
         problem = curated.workspace_name_problem(item["workspace_name"], str(unit["unit_id"]))
@@ -2603,9 +2633,10 @@ def _curated_units(
                                       if sibling else None,
                                       **({"partner_unit_id": split["partner_unit_id"]} if own else {})}
         if reopened:
-            prior = (item.get("replanned_from") or {}).get("campaign_id")
+            origin = item.get("replanned_from") or parent_origin
+            prior = origin.get("campaign_id")
             item["reopened_from"] = {"campaign_id": prior,
-                                     "state": (replan or {}).get(prior or "", {}).get(str(unit["unit_id"])),
+                                     "state": (replan or {}).get(prior or "", {}).get(key, origin.get("state")),
                                      **dict(reopened)}
         out.append(item)
     return out
@@ -2667,7 +2698,8 @@ def archive_too_small(planned: Mapping[str, Any], kinds: Iterable[str], samples:
 def _exclusion(unit: Mapping[str, Any], reasons: list[str], detail: str = "") -> dict[str, Any]:
     record = {
         "unit_id": unit["unit_id"], "repository": unit["repository"], "accession": unit["accession"],
-        "reason": reasons[0], "reasons": reasons, "selection_basis": unit.get("pool"),
+        "reason": reasons[0], "reasons": reasons,
+        "selection_basis": unit.get("pool") or unit.get("selection_basis"),
     }
     if detail:
         record["detail"] = detail
