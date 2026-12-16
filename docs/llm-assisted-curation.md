@@ -271,6 +271,26 @@ about the current payload, after that person has answered in the conversation. A
 or low-confidence file was answered then passes. A `needs_person` unit stays `needs_person`: the answer is the
 cause of a revision (section 2.4) that makes it ready.
 
+For a ready payload that disagreed with a later header read, add `--ledger <ledger.sqlite> --header-event <seq>`.
+Only `triage_header_disagreement` can use this route: the event must be `header_reconciliation`, verdict `disagree`,
+reason `triage_header_disagreement`, for the payload's unit or one of its child or polarity keys (ignoring
+`@<campaign>`). The ledger may be from another campaign and is opened only with SQLite URI `mode=ro`. Without
+`--by`, these flags list the question and seq without writing. With `--question-code triage_header_disagreement`,
+`--by` and `--answer`, the appended answer also binds `header_event = {campaign_id, seq, sha256}`. The sha256 is of
+the complete `campaign_event` row encoded as sorted-key, compact UTF-8 JSON (`ensure_ascii=False`), so it can be
+recomputed; no private ledger path is recorded. The event's `triage_sha256` must identify this payload or one in
+its revision lineage, not merely a matching unit key. Every other code still requires a question the payload raises.
+
+**Read-Unknown acquisition (B2, 2026-12-11).** The default remains exclusion as
+`acquisition_unresolved`. From skill 1.5.0, the per-file decision follows the flow below.
+A per-file exception follows the same question, person-answer, revision and
+manifest-approval path, never a declaration or agent inference. See
+[the exact contract and gate checks](person-decided-acquisition.md). `T-ACQUISITION` and
+`L-ACQUISITION` reject unbound evidence; ACQ-1 reports accepted exceptions as WARN, never PASS.
+The person confirms the whole displayed unit mapping once (`--accept-unit`, with the exact
+`--decision-id`), which records all files/types and their mapping hash. Free text alone or partial
+acceptance does not authorize the route. Missing original evidence holds ACQ-1; it is never WARN.
+
 ### 2.3 Envelope: `msdial-llm-decision-record.v1` (`schemas/msdial-llm-decision-record.v1.json`)
 
 The model writes only the spec, and code expands it into the payloads. The envelope is written by the wrapper that
@@ -295,7 +315,7 @@ launched the agent (`scripts/run-triage-agent.py`), from the harness's own trans
     {"role": "metadata_text", "path": "inputs/AN004552.mwtab.txt", "sha256": "...", "bytes": 0,
      "source_url": "https://www.metabolomicsworkbench.org/rest/study/analysis_id/AN004552/mwtab/txt"}
   ],
-  "skill": {"name": "msdial-unit-triage", "version": "1.3.0", "path": ".claude/skills/msdial-unit-triage/SKILL.md",
+  "skill": {"name": "msdial-unit-triage", "version": "1.5.0", "path": ".claude/skills/msdial-unit-triage/SKILL.md",
             "sha256": "...", "repo_commit": "<40 hex>"},
   "wrapper": {"path": "scripts/run-triage-agent.py", "sha256": "...", "repo_commit": "<40 hex, or null>"},
   "prompt": {"template_path": "prompts/unit-triage-task.v2.md", "template_sha256": "...",
@@ -322,7 +342,7 @@ launched the agent (`scripts/run-triage-agent.py`), from the harness's own trans
                "script": {"path": "scripts/triage-digest.py", "version": "1.1.0", "sha256": "...",
                           "repo_commit": "<40 hex>"}},
     "context": {"decided_at": "<finished_at>", "model": "claude-opus-5-5", "agent": "claude-code",
-                "skill_version": "1.3.0", "purpose": null}
+                "skill_version": "1.5.0", "purpose": null}
   }
 }
 ```
@@ -442,13 +462,14 @@ files before and at the approval, and the answers people give about them. Each e
 | kind | fields | written by |
 |---|---|---|
 | `validator_verdict` | `tool` (`validate-triage.py`), `code_commit`, `verdict` (pass, hold, error), `findings_sha256`, `findings` (check, level, message) | `validate-triage.py --emit-selection`, which `run-triage-agent.py` runs after every session it commits |
-| `person_answer` | `by` (name or the initials the person agreed to publish), `question_code`, `answer` (verbatim), `channel` (`conversation`) | before the plan, `scripts/record-person-answer.py` (section 2.2); after it, the runner, from a `skip`, `retry` or `release-held` request on a curated unit that carries `--question-code` and a named `--by`. Either way the answer is that person's words, verbatim, as they gave them in the conversation (the rule of `scripts/record-reading.py`) |
+| `person_answer` | `by` (name or the initials the person agreed to publish), `question_code`, `answer` (verbatim), `channel` (`conversation`); optional `header_event` (`{campaign_id, seq, sha256}`) and `acquisition_acceptance` (required for acquisition questions only: exact displayed unit mapping, question hash, acceptance/rejection and mapping SHA-256) | before the plan, `scripts/record-person-answer.py` (section 2.2); after it, the runner, from a `skip`, `retry` or `release-held` request on a curated unit that carries `--question-code` and a named `--by`. Either way the answer is that person's words, verbatim, as they gave them in the conversation (the rule of `scripts/record-reading.py`) |
 | `revision` | `supersedes`, `new_decision_id`, `cause` (`{kind, seq}` of a `person_answer`, a ledger `header_reconciliation` or a `validator_verdict`) | `run-triage-agent.py --revise <unit_id>=<seq>`, after it commits the revised payload and its record; never the agent |
 | `digest_approval` | `manifest_digest`, `approval_id`, `by` (copied from the ledger's `manifest_approved`) | `campaign-runner.py approve`, one entry per decision the approved manifest covers (the children of one triage share it) |
 
 **Revisions.** `run-triage-agent.py --campaign-dir <dir> --accession <accession> --revise <unit_id>=<seq>`
-revises a unit of a triaged accession because of review-log entry `<seq>`, a `person_answer` or a
-`validator_verdict` about the unit's current payload or one it supersedes; one entry causes one revision. The
+revises a unit of a triaged accession because of review-log entry `<seq>`, a `person_answer` or an error/hold
+`validator_verdict` about the unit's current payload or one it supersedes. A passing verdict cannot cause a
+revision: there are no error or hold findings to settle. One entry causes one revision. The
 session gets the inputs the current payload's record binds, unchanged (their sha256 checked), the current spec as
 `inputs\spec.r<N>\previous.spec.json`, the current payload as `inputs\<unit_id>\r<M>\previous.json` and the cause
 line as the log holds it as `cause.json`, under `prompts/unit-triage-revision.v2.md`, and writes the whole spec again
@@ -551,10 +572,12 @@ counts `seq` out of order or does not chain), `L-ENTRY` (a kind or a field outsi
 `L-PAYLOAD` (a `decision_id`, or a revision's `supersedes` or `new_decision_id`, that is no payload of the
 accession), `L-CAUSE` (the cause is not an entry of its kind at that `seq`: a `person_answer` or
 `validator_verdict` of the same review log, before the revision and about this decision or one it supersedes, or a
-ledger `header_reconciliation` line of that `seq` about the revised unit or one of its children), `L-FLAG` (the
+ledger `header_reconciliation` line of that `seq` about the revised unit or one of its children; a passing
+validator verdict is not an admissible cause because it contains no error or hold to settle), `L-FLAG` (the
 blocking flag dropped without a named person's answer to its code, read as `validate-triage.py` `T-REVISION` reads
 it), `D-CHAIN` (a ledger line that does not parse, counts out of order, does not chain or has no standing),
-`D-ENTRY` (a ledger kind the export does not write), `D-PATH` (a ledger line holding an absolute path),
+`L-ACQUISITION` (a per-input acquisition decision lacks its exact ancestral question, named-person answer
+or answer-caused revision), `D-ENTRY` (a ledger kind the export does not write), `D-PATH` (a ledger line holding an absolute path),
 `D-TRIAGE` (a `triage_recorded` whose `triage_sha256` is no payload's, or whose `triage_relative_path` names a
 file that does not hash to it) and `D-HEAD`. A `triage_validated` with a null head (the log was empty at the plan)
 passes. Exit status 0 nothing refused, 1 refused, 2 not readable.
@@ -1430,6 +1453,26 @@ Built:
   (additions to both schemas); `declared_technical_disputed` informational; the mixing test per child;
   `expand-triage-spec.py` 1.1.0; `triage-digest.py` 1.1.0 (MS-level words and method folders); the plan's
   `triage_unit_excluded`.
+
+Built with skill 1.5.0: a `person_answer` with an optional `header_event` can revise a header disagreement. Supply its source with
+`run-triage-agent.py --header-ledger <ledger.sqlite>` (repeatable). The wrapper opens the ledger read-only, verifies
+the complete event-row fingerprint, reads the unit workspace's preflight and offers sanitized
+`inputs/<unit>/r<N>/header.json` as `raw_header_facts`, bound byte for byte in every revised unit's record. The file
+records the preflight SHA-256; missing or changed sources refuse acceptance. Both units' facts are offered and bound
+when several units are revised together. Cite them as `raw_header` only in `post_preflight`.
+
+Conservative defaults: an answer to `triage_header_disagreement` does not settle `folder_header_disagreement`
+(T-HEADER) or `ms1_only`. Each needs a separate person answer; header facts do not authorize clearing either flag.
+A revision that tries may fail T-HEADER after its cause is spent. The single-cause model is unchanged: one cause
+revises once. Each stage4b held study has two polarity-child events (747/754, 923/926, 998/1001), so its route requires
+two answers and two revisions, one per event. A prior retry header pins the preflight hash only if its `header_event`
+matches the current binding; corrupt prior headers and changed bound preflights refuse with a reason.
+
+The wrapper independently requires the event's `triage_sha256` to belong to the payload's revision lineage.
+Validated relative `file` and `member_path` identities are preserved verbatim, including `@` and account-name
+words; they are source keys, not operator attribution. Absolute or traversal identities refuse. Header prose is
+scrubbed and checked with `Scrubber.found()` before writing; an identity containing a secret refuses explicitly
+instead of silently changing the key. These checks do not authorize a real person answer or campaign operation.
 
 To build:
 - the pilot replay of the token diet (no download): ST002747, ST002798 and ST002283 triaged again into a new pilot

@@ -17,7 +17,8 @@ Refused, each as a finding of level "error":
 - L-PAYLOAD: a decision_id (or a revision's supersedes or new_decision_id) that is no payload of the accession.
 - L-CAUSE: a revision whose cause names no entry of the stated kind: a person_answer or validator_verdict at that
   seq of the same review log, before the revision and for this decision or one it supersedes; or a header_reconciliation
-  at that seq of the decision ledger, for the revised unit or one of its children.
+  at that seq of the decision ledger, for the revised unit or one of its children. A passing validator verdict
+  cannot be a cause: it has no error or hold findings for a revision to settle.
 - L-FLAG: a revision that removes a blocking flag the superseded payload carried (validate-triage.py BLOCKING_FLAGS)
   when no revision entry of the new decision has as its cause a named person's person_answer with that question_code.
 - D-CHAIN: a decision ledger line that does not parse, counts seq out of order, does not chain, or has no standing.
@@ -51,6 +52,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 from campaign import curated  # noqa: E402
+from header_evidence import binding_problem, key_of_unit as _key_of_unit  # noqa: E402
 
 
 def _load(name: str, file_name: str) -> Any:
@@ -68,7 +70,6 @@ redaction = curated.redaction_check()
 TOOL = "verify-decision-log.py"
 REVIEW_LOG_CAUSES = ("person_answer", "validator_verdict")
 LEDGER_CAUSES = ("header_reconciliation",)
-_KEY_SEPARATORS = "-_.@+"
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -198,10 +199,15 @@ def check_review_log(report: Report, accession: Accession, ledger: list[dict[str
             report.add("error", "L-ENTRY", where, f"line {index} is of kind {kind!r}, which the review log does not keep "
                        f"({', '.join(curated.REVIEW_LOG_KINDS)})", index)
             continue
-        extra = sorted(set(entry) - {"seq", "at", "kind", "decision_id", "prev_sha256"} - set(fields))
+        extra = sorted(set(entry) - {"seq", "at", "kind", "decision_id", "prev_sha256"} - set(fields)
+                       - set(curated.REVIEW_LOG_OPTIONAL_FIELDS.get(kind, ())))
         if extra:
             report.add("error", "L-ENTRY", where, f"line {index} ({kind}) carries {', '.join(extra)}, outside its kind's "
                        f"fields ({', '.join(fields)})", index)
+        if kind == "person_answer" and "header_event" in entry:
+            problem = binding_problem(entry["header_event"])
+            if problem or entry.get("question_code") != "triage_header_disagreement":
+                report.add("error", "L-ENTRY", where, problem or "header_event answers triage_header_disagreement only", index)
         named = {"decision_id": entry.get("decision_id")}
         if kind == "revision":
             named.update({"supersedes": entry.get("supersedes"), "new_decision_id": entry.get("new_decision_id")})
@@ -211,7 +217,26 @@ def check_review_log(report: Report, accession: Accession, ledger: list[dict[str
                            "payload of this accession", index)
         if kind == "revision":
             _check_cause(report, accession, where, index, entry, by_seq, ledger)
+        if kind == "person_answer":
+            from campaign.person_acquisition import ACCEPTANCE_FIELD, QUESTION_CODE, accepted_inputs, question_proposals
+            if entry.get("question_code") == QUESTION_CODE or ACCEPTANCE_FIELD in entry:
+                try:
+                    if entry.get("question_code") != QUESTION_CODE:
+                        raise ValueError("Acquisition acceptance belongs only to acquisition_unresolved")
+                    question = accession.payloads.get(entry.get("decision_id"))
+                    if question is None or not isinstance(question[1], dict):
+                        raise ValueError("Acquisition answer has no original question payload")
+                    accepted_inputs(entry, str(entry["decision_id"]), question_proposals(question[1]))
+                except (ValueError, KeyError, TypeError) as error:
+                    report.add("error", "L-ACQUISITION", where, f"line {index}: {error}", index)
     _check_dropped_flags(report, accession, where, by_seq)
+    from campaign.person_acquisition import DECISIONS_FIELD, resolve_triage_request
+    for digest, (path, payload) in accession.payloads.items():
+        if isinstance(payload, dict) and DECISIONS_FIELD in payload:
+            try:
+                resolve_triage_request(payload, digest, accession.folder)
+            except (ValueError, OSError, KeyError, StopIteration) as error:
+                report.add("error", "L-ACQUISITION", where, f"{path.name}: {error}")
 
 
 def _unit_of(accession: Accession, decision_id: Any) -> str | None:
@@ -220,11 +245,6 @@ def _unit_of(accession: Accession, decision_id: Any) -> str | None:
         return None
     path, value = found
     return str((value or {}).get("unit_id") or validator.triage_file_unit(path))
-
-
-def _key_of_unit(key: Any, unit: str | None) -> bool:
-    key = str(key or "")
-    return bool(unit) and (key == unit or (key.startswith(unit) and key[len(unit):len(unit) + 1] in tuple(_KEY_SEPARATORS)))
 
 
 def _check_cause(report: Report, accession: Accession, where: str, index: int, entry: Mapping[str, Any],
@@ -238,6 +258,9 @@ def _check_cause(report: Report, accession: Accession, where: str, index: int, e
         if cited is None or cited.get("kind") != kind:
             report.add("error", "L-CAUSE", where, f"line {index} (revision) names as its cause the {kind} at seq {seq}, "
                        f"and the review log holds no {kind} there", index)
+        elif kind == "validator_verdict" and cited.get("verdict") == "pass":
+            report.add("error", "L-CAUSE", where, f"line {index} (revision) cites a passing validator verdict "
+                       f"at seq {seq}; it contains no error or hold to settle", index)
         elif not isinstance(seq, int) or seq >= index:
             report.add("error", "L-CAUSE", where, f"line {index} (revision) names as its cause the {kind} at seq {seq}, "
                        "which comes after it", index)

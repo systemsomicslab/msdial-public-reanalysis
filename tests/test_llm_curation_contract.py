@@ -21,6 +21,7 @@ holds the runner's scripts/campaign/curated.py, the reference implementation is 
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import importlib
 import json
@@ -39,7 +40,7 @@ LEDGER_KINDS = (
     "curated_selection_applied", "header_reconciliation", "cross_unit_verdict", "terminal_refusal", "person_answer",
     "download_only_planned", "download_only_kept", "polarity_split_planned",
 )
-# The review log's kinds and fields (scripts/campaign/curated.py REVIEW_LOG_KINDS at runner #60 64f7983).
+# The review log's kinds and fields, including explicit acquisition consent from #70.
 REVIEW_LOG_KINDS = {
     "validator_verdict": ("tool", "code_commit", "verdict", "findings_sha256", "findings"),
     "person_answer": ("by", "question_code", "answer", "channel"),
@@ -415,6 +416,16 @@ class ImplementationsAgree(unittest.TestCase):
         self.assertEqual(tuple(module.DECISION_KINDS), LEDGER_KINDS)
         self.assertEqual({kind: tuple(fields) for kind, fields in module.REVIEW_LOG_KINDS.items()}, REVIEW_LOG_KINDS)
 
+    def test_optional_review_fields_have_one_shared_definition(self):
+        source = ROOT / "scripts/campaign/curated.py"
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        definitions = [node for node in tree.body if isinstance(node, ast.Assign)
+                       and any(isinstance(target, ast.Name) and target.id == "REVIEW_LOG_OPTIONAL_FIELDS"
+                               for target in node.targets)]
+        self.assertEqual(1, len(definitions))
+        self.assertEqual({"person_answer": ("header_event", "acquisition_acceptance")},
+                         ast.literal_eval(definitions[0].value))
+
 
 class ContextTheModelSaw(unittest.TestCase):
     """Finding 2: the harness context is controlled and recorded, and the Methods no longer overclaim."""
@@ -582,7 +593,9 @@ class HeaderReconciliation(unittest.TestCase):
 
     def test_the_code_and_scope_match_interactive(self):
         text = _text()
-        self.assertNotIn("folder_header_disagreement", text)
+        self.assertIn("does not settle `folder_header_disagreement`", text)
+        self.assertIn("Each needs a separate person answer", text)
+        self.assertIn("two answers and two revisions, one per event", text)
         section = _section("## 6.")
         self.assertIn("triage_header_disagreement", section)
         _says(section, "MS levels, DIA window signature and run end time are not compared",

@@ -5814,6 +5814,7 @@ def _polarity_basis(provenance: dict, records: dict[str, dict], csv_rows: list[d
 
 
 ACQ1_SOURCES = {
+    "person_answer": "from a named person's acquisition answer",
     "header": "from headers", "declaration": "from the repository declaration",
     "folded_ms1_only": "MS1-only folded into DDA", "unresolved": "with no Console type resolved",
     "unsettled": "DIA with its scheme unsettled", "other": "from another source", "no_record": "with no header record",
@@ -6135,6 +6136,138 @@ def _declared_dia_family(dispositions: list[dict]) -> "tuple[str, str] | None":
     return None
 
 
+def _person_acquisition_inputs(dispositions: list[dict]) -> set[str]:
+    """Inputs a binding request claims, even when its answer evidence is invalid."""
+    by_input = [request["by_input"] for item in dispositions
+                if isinstance(request := item.get("person_decided_acquisition_request"), dict)
+                and isinstance(request.get("by_input"), dict)]
+    if not by_input:
+        return set()
+    scripts = str(Path(__file__).resolve().parent)
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    from campaign.person_acquisition import relative_key
+    claimed = set()
+    for decisions in by_input:
+        for key in decisions:
+            try:
+                claimed.add(relative_key(key))
+            except ValueError:
+                continue
+    return claimed
+
+
+class PersonAcquisitionEvidenceUnavailable(Exception):
+    """An acquisition claim cannot be independently checked; it must not become WARN/PASS."""
+
+
+def _verify_person_acquisition_evidence(provenance: dict, request: dict) -> None:
+    from campaign.person_acquisition import REQUEST_FIELD, request_for_members, resolve_triage_request, validate_request
+
+    block = ((provenance.get("project") or {}).get("repository_metadata") or {}).get("curated_selection")
+    if not isinstance(block, dict) or not block.get("triage_sha256") or not block.get("path"):
+        raise PersonAcquisitionEvidenceUnavailable("Run's curated triage path/hash is unavailable")
+    normalized_request = {**request, "by_input": validate_request(request, str(block["triage_sha256"]))}
+    frozen = block.get(REQUEST_FIELD)
+    if not isinstance(frozen, dict):
+        raise ValueError("Run's curated selection records no frozen person acquisition request")
+    normalized_frozen = {**frozen, "by_input": validate_request(frozen, str(block["triage_sha256"]))}
+    if normalized_frozen != normalized_request:
+        raise ValueError("Disposition request differs from the run's frozen curated selection")
+    path = Path(str(block["path"]))
+    record = block.get("triage_record") if isinstance(block.get("triage_record"), dict) else {}
+    directory = Path(str(record["path"])).parent if record.get("path") else path.parent
+    try:
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != block["triage_sha256"]:
+            raise ValueError("Run's triage bytes no longer match the frozen triage hash")
+        triage = json.loads(raw.decode("utf-8-sig"))
+        if not isinstance(triage, dict):
+            raise ValueError("Run's triage is not a JSON object")
+        resolved = resolve_triage_request(triage, str(block["triage_sha256"]), directory)
+    except OSError as error:
+        raise PersonAcquisitionEvidenceUnavailable(f"Original triage/review-log evidence is unavailable ({type(error).__name__})") from error
+    except StopIteration as error:
+        raise ValueError("Original review log has no binding triage revision") from error
+    members = [str(row["member_path"]) for row in [*(block.get("rows_kept") or []),
+                                                  *(block.get("added_members_admitted") or [])]
+               if isinstance(row, dict) and row.get("member_path")]
+    resolved = request_for_members(resolved, members)
+    if resolved != normalized_request:
+        raise ValueError("Frozen acquisition request differs from the original question, person answer and revision")
+
+
+def _person_acquisition_mapping(record: dict, value: str, dispositions: list[dict], input_key: str,
+                                provenance: dict | None = None, verified: dict | None = None) -> str:
+    """A frozen decision sanctions only this read Unknown header, input and Console type."""
+    scripts = str(Path(__file__).resolve().parent)
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    from campaign.person_acquisition import BASIS, RULE, REQUEST_FIELD, RESULT_FIELD, relative_key, validate_request
+    input_key = relative_key(input_key)
+    if record.get("console_acquisition_type") not in CONSOLE_ACQUISITION_TYPES:
+        raise ValueError("person decision requires a recorded console_acquisition_type of DDA, SWATH or AIF")
+    flag = record.get("has_ms2")
+    levels = record.get("ms_levels")
+    if isinstance(levels, dict):
+        levels = levels.get("value")
+    found_levels = {int(level) for level in levels if str(level).isdigit()} if isinstance(levels, list) else set()
+    ms2_proof = ("has_ms2" if flag is True else
+                 "ms_levels" if not isinstance(flag, bool) and 2 in found_levels else "")
+    if (record.get("console_acquisition_basis") != BASIS or record.get("acquisition_mode") != "Unknown"
+            or _record_header_console(record) is not None or not ms2_proof
+            or record.get("outcome", "ok") not in ("ok", "reused")):
+        raise ValueError("person decision requires a read Unknown header with MS2, never a typed header")
+    for disposition in dispositions:
+        result = disposition.get(RESULT_FIELD)
+        if not isinstance(result, dict) or result.get("rule") != RULE:
+            continue
+        request = disposition.get(REQUEST_FIELD)
+        decisions = validate_request(request)
+        decision = decisions.get(input_key.casefold())
+        if decision is None:
+            continue
+        applied = result.get("by_input")
+        if (result.get("key_basis") != request["key_basis"] or not isinstance(applied, dict)
+                or applied.get(input_key.casefold()) != decision):
+            raise ValueError("binding disposition does not record the exact per-input person decision")
+        acquisition = decision["acquisition_type"]
+        if acquisition == "AIF" and value == "SWATH":
+            energies, why = _aif_as_swath_energies(disposition.get(AIF_AS_SWATH_FIELD))
+            if energies is None:
+                raise ValueError("person-decided AIF requires the single-CE SWATH rule: " + why)
+            if record.get("console_processing_basis") != AIF_AS_SWATH_BASIS:
+                raise ValueError(f"person-decided AIF processing basis must be {AIF_AS_SWATH_BASIS!r}, "
+                                 f"not {record.get('console_processing_basis')!r}")
+            actual = _energy_set(record.get("ms2_collision_energies"))
+            expected = _energy_set(energies)
+            if actual != expected:
+                raise ValueError(f"person-decided AIF collision-energy sets differ: per-file {actual}, "
+                                 f"binding single-CE SWATH rule {expected}")
+        elif acquisition == "AIF" and value == "AIF":
+            if (not isinstance(disposition.get(AIF_MULTI_CE_FIELD), dict)
+                    or record.get("console_processing_basis") != AIF_MULTI_CE_BASIS):
+                raise ValueError("person-decided AIF may run natively only on the multi-CE #825 path")
+        elif acquisition != value:
+            raise ValueError("person-decided type differs from this CSV row or per-file record")
+        if record.get("console_acquisition_type") != value:
+            raise ValueError("person-decided type differs from this CSV row or per-file record")
+        if record.get("person_acquisition_decision") != {
+                "rule": RULE, "input_key": input_key.casefold(), **decision, "ms2_evidence": ms2_proof}:
+            raise ValueError("per-file person decision differs from the binding disposition")
+        digest = hashlib.sha256(json.dumps(request, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+        if verified is None or digest not in verified:
+            _verify_person_acquisition_evidence(provenance or {}, request)
+            if verified is not None:
+                verified[digest] = True
+        answer = decision["person_answer"]
+        entry = answer["entry"]
+        processing = f"; acquired AIF, processed SWATH under {AIF_AS_SWATH_RULE}" if acquisition == "AIF" and value == "SWATH" else ""
+        return (f"{RULE}{processing}; person_answer seq {answer['seq']} ({answer['entry_sha256']}), "
+                f"by {entry['by']}: {entry['answer']}")
+    raise ValueError("no binding disposition records this exact input and person-decided type")
+
+
 def check_acquisition_type_is_the_headers(
     report: Report, provenance: dict | None, reason: str, csv_rows: list[dict] | None, csv_reason: str,
     run_manifest: "dict | None" = None,
@@ -6178,8 +6311,8 @@ def check_acquisition_type_is_the_headers(
     disposition (no campaign) the rows' energies must agree and the Console must be shown the same way. Where the
     inputs' sets differ and nothing is refused, ACQ-1 is a WARN that names each set and the decision: that the sets
     differ is recorded (record_only) and never stops the run, while every refusal above still does. A
-    single-energy AIF unit is still expected as SWATH under single_ce_aif_as_swath_2026_10_07, whatever the
-    Console. A record written before header_console_acquisition_type existed gives DDA,
+    single-energy AIF unit runs as SWATH under single_ce_aif_as_swath_2026_10_07, whether typed by a header
+    or a person's answer. A record written before header_console_acquisition_type existed gives DDA,
     SWATH or AIF as its acquisition_mode says, and the extractor's own verdict is read beside it, as before;
     the exemption that let a disposition keep the declaration over a header below 0.8 confidence is gone.
     A WARN only names what a row's type rests on where it is not a header's: the repository's declaration
@@ -6189,6 +6322,12 @@ def check_acquisition_type_is_the_headers(
     (ms1_only_in_declared_dia_unit); only a disposition written before 0.5.29 holds one. A row a binding
     campaign disposition gave no Console type stays a FAIL: a unit whose acquisition is still unknown does
     not run (user decision, 2026-09-30).
+
+    READ-UNKNOWN PERSON DECISION (2026-12-11). The default Unknown exclusion remains. A named person's
+    answer through revised triage may decide one read-Unknown, MS2-bearing input as DDA, SWATH or AIF.
+    Its per-file record and binding disposition must name the exact relative input, type and answer
+    under header_unknown_decided_by_person_2026_12_11. That row is WARN, never PASS. Typed headers,
+    missing MS2, mismatched types and missing evidence FAIL; multi-energy AIF checks still apply.
 
     The header comparison is not required without a preflight: a unit whose acquisition mode was known
     from the repository never needed a header read (PRE-1). Nor is it made for a GC-MS unit, outside
@@ -6234,7 +6373,13 @@ def check_acquisition_type_is_the_headers(
                    failures=failures[:10], rows=len(rows), types=types, **evidence)
 
     records = _per_file_records(provenance) if provenance is not None else {}
-    if provenance is None or not records or gcms:
+    dispositions = _binding_dispositions(provenance) if provenance is not None else []
+    aliases = _input_keys_by_console_path(provenance) if provenance is not None else {}
+    input_directory = _data_root(provenance) if provenance is not None else ""
+    person_inputs = _person_acquisition_inputs(dispositions)
+    claimed_rows = any(_aif_input_key(_input_key(row, aliases), input_directory).casefold() in person_inputs
+                       for row in rows)
+    if provenance is None or (not records and not claimed_rows) or gcms:
         if failures:
             refuse()
             return
@@ -6256,18 +6401,16 @@ def check_acquisition_type_is_the_headers(
         report.add("ACQ-1", stage, ACQ1_TITLE, NOT_EVALUABLE, csv_reason)
         return
     extracted = _extractor_records(provenance, report.workspace)
-    aliases = _input_keys_by_console_path(provenance)
-    dispositions = _binding_dispositions(provenance)
     decisions = _declared_vs_header(dispositions)
     declared_dia = _declared_dia_family(dispositions)
     multi_ce_recorded = any(isinstance(item.get(AIF_MULTI_CE_FIELD), dict) for item in dispositions)
-    # The data root aif_collision_energies_by_input's keys are relative to (_data_root).
-    input_directory = _data_root(provenance)
     warnings: list[str] = []
     basis: Counter = Counter()
     sources: Counter = Counter()
     sanctioned = 0
     sanctioned_rows: list[str] = []
+    person_unavailable: list[str] = []
+    verified_person_requests: dict[str, bool] = {}
     for row in csv_rows:
         path = str(row.get("file_path") or "")
         name = str(row.get("file_name") or "") or Path(path).name or "a row with no file"
@@ -6279,6 +6422,34 @@ def check_acquisition_type_is_the_headers(
         header = extracted.get(key) if key else None
         method = str((record or {}).get("acquisition_mode") or "") or _extractor_method(header)
         windows = _isolation_windows(header)
+        # A person claim must not fall back to the legacy or missing-record paths.
+        person_warning = ""
+        person_input = _aif_input_key(str((record or {}).get("file") or "") or key or path, input_directory)
+        if (record or {}).get("console_acquisition_basis") == "person_answer" or person_input.casefold() in person_inputs:
+            try:
+                if record is None:
+                    raise ValueError("binding person acquisition request names this input, but its raw-header record is missing")
+                extracted_method = _extractor_method(header)
+                if extracted_method and extracted_method != "Unknown":
+                    raise ValueError(f"extractor header gives {extracted_method}, not Unknown")
+                extracted_acquisition = _extractor_acquisition(header)
+                extracted_ms2 = extracted_acquisition.get("hasMs2")
+                if isinstance(extracted_ms2, dict):
+                    extracted_ms2 = extracted_ms2.get("value")
+                extracted_levels = extracted_acquisition.get("msLevels")
+                if isinstance(extracted_levels, dict):
+                    extracted_levels = extracted_levels.get("value")
+                levels = {int(item) for item in extracted_levels if str(item).isdigit()} if isinstance(extracted_levels, list) else set()
+                if extracted_ms2 is False or (not isinstance(extracted_ms2, bool) and levels and 2 not in levels):
+                    raise ValueError("independent extractor header reports no MS2")
+                person_warning = _person_acquisition_mapping(record, value, dispositions, person_input,
+                                                             provenance, verified_person_requests)
+            except PersonAcquisitionEvidenceUnavailable as error:
+                person_unavailable.append(f"{name}: {error}")
+                continue
+            except (ValueError, KeyError, TypeError) as error:
+                failures.append(f"{name}: person acquisition decision refused: {error}")
+                continue
         if record is None:
             basis["no_record"] += 1
             sources["no_record"] += 1
@@ -6315,7 +6486,13 @@ def check_acquisition_type_is_the_headers(
                     # The key aif_collision_energies_by_input names this input by, as Interactive keys it: the
                     # record's file relative to the data root (AIF_CE_BY_INPUT_KEY), never its basename.
                     input_key = _aif_input_key(str(record.get("file") or "") or path, input_directory)
-                    multi_rows.append((name, energies, basis_text, input_key or name))
+                    processing_basis = (record.get("console_processing_basis")
+                                        if person_warning else basis_text)
+                    multi_rows.append((name, energies, processing_basis or basis_text, input_key or name))
+            if person_warning:
+                sources["person_answer"] += 1
+                warnings.append(f"{name}: Unknown header runs as {value} under {person_warning}")
+                continue
             if mapped:
                 sanctioned += 1
                 sources["sanctioned"] += 1
@@ -6418,6 +6595,12 @@ def check_acquisition_type_is_the_headers(
                                              if _aif_as_swath_energies(item.get(AIF_AS_SWATH_FIELD))[0] is not None), None)
     if failures:
         refuse(warnings=warnings[:10], **({"sanctioned": sanctioned_rows[:10]} if sanctioned_rows else {}), **evidence)
+        return
+    if person_unavailable:
+        report.add("ACQ-1", stage, ACQ1_TITLE, NOT_EVALUABLE,
+                   "Person acquisition evidence could not be independently checked; hold this run: "
+                   + "; ".join(person_unavailable[:3]),
+                   rows=len(csv_rows), types=types, unavailable_person_evidence=person_unavailable[:10], **evidence)
         return
     if warnings or sanctioned_rows or differing:
         sentences = [differing] if differing else []
@@ -10408,6 +10591,7 @@ def check_class_proposal_was_accepted(report: Report, provenance: dict | None, r
     RUN POLICY: record_only, as the user named it (2026-10-01), as for CLS-1.
     """
     before = len(report.checks)
+    curated_parent = ""
     try:
         stage = "before-production"
         proposal = _class_proposal(provenance)
@@ -10425,6 +10609,23 @@ def check_class_proposal_was_accepted(report: Report, provenance: dict | None, r
         own_unit = str(((provenance or {}).get("project") or {}).get("analysis_unit_id") or "")
         split_from = (provenance or {}).get("split_from")
         parent_unit = str(split_from.get("analysis_unit_id") or "") if isinstance(split_from, dict) else ""
+        metadata = ((provenance or {}).get("project") or {}).get("repository_metadata") or {}
+        selection = metadata.get("curated_selection")
+        handoff = metadata.get("catalog_handoff")
+        if (record_unit and isinstance(selection, dict) and isinstance(handoff, dict)
+                and record_unit == selection.get("catalog_analysis_unit_id") == handoff.get("analysis_unit_id")):
+            child_key = selection.get("child_key")
+            polarity = selection.get("polarity_split")
+            expected_unit = ""
+            if isinstance(child_key, str) and child_key:
+                expected_unit = f"{record_unit}-{child_key}"
+            elif child_key is None and isinstance(polarity, dict):
+                # Same key contract as curated.polarity_split_key; not Mixed-split raw ownership.
+                suffix = {"positive": "pos", "negative": "neg"}.get(polarity.get("ion_mode"))
+                if suffix and polarity.get("parent_unit_id") == record_unit:
+                    expected_unit = f"{record_unit}-{suffix}"
+            if own_unit == expected_unit and expected_unit:
+                parent_unit = curated_parent = record_unit
         if record_unit and own_unit and record_unit not in {own_unit, parent_unit}:
             report.add("CLS-3", stage, "The executed grouping was ratified", FAIL,
                        f"The Class record was saved for unit {record_unit}, not for this unit ({own_unit}"
@@ -10481,6 +10682,8 @@ def check_class_proposal_was_accepted(report: Report, provenance: dict | None, r
             status=status, model=model, warnings=warnings[:4],
         )
     finally:
+        if curated_parent and len(report.checks) > before:
+            report.checks[-1].evidence.update(parent_unit=curated_parent, parent_basis="curated_selection")
         _unattributed_beside_the_decision(report, before, provenance)
 
 

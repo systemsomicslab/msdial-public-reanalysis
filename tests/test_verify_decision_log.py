@@ -215,6 +215,23 @@ class ReviewLogTests(_Case):
 
 
 class RevisionCauseTests(_Case):
+    def test_a_passing_validator_verdict_cannot_cause_a_revision(self):
+        campaign = self.campaign
+        same = campaign.write(f"{OTHER}.r1.json", payload(OTHER, [], "reworded"))
+        verdict = campaign.verdict(campaign.other, "pass")
+        campaign.revise({"kind": "validator_verdict", "seq": verdict["seq"]}, supersedes=campaign.other, new=same)
+        found = self.refused_by("L-CAUSE")
+        self.assertTrue(any("passing validator verdict" in message for message in found), found)
+
+    def test_error_and_hold_validator_causes_remain_admissible(self):
+        for index, value in enumerate(("error", "hold")):
+            campaign = Campaign(self.root / f"verdict-{index}")
+            same = campaign.write(f"{OTHER}.r1.json", payload(OTHER, [], "reworded"))
+            verdict = campaign.verdict(campaign.other, value)
+            campaign.revise({"kind": "validator_verdict", "seq": verdict["seq"]}, supersedes=campaign.other, new=same)
+            report = vdl.verify(campaign.directory)
+            self.assertFalse([f for f in report.findings if f["check"] == "L-CAUSE"], report.as_dict())
+
     def test_a_cause_naming_no_entry_of_its_kind_is_refused(self) -> None:
         verdict = self.campaign.verdict(self.campaign.base)
         self.campaign.answer(self.campaign.base, "mixed_acquisition")
@@ -373,7 +390,7 @@ class DocumentTests(unittest.TestCase):
 
         codes = sorted(set(re.findall(r'"([LD]-[A-Z]+)"', source)))
         self.assertEqual(codes, ["D-CHAIN", "D-ENTRY", "D-HEAD", "D-PATH", "D-TRIAGE",
-                                 "L-CAUSE", "L-CHAIN", "L-ENTRY", "L-FLAG", "L-PAYLOAD"])
+                                 "L-ACQUISITION", "L-CAUSE", "L-CHAIN", "L-ENTRY", "L-FLAG", "L-PAYLOAD"])
         for code in codes:
             self.assertIn(f"`{code}`", section, code)
 

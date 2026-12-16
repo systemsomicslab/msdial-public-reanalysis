@@ -13,7 +13,25 @@ allowed-tools:
 
 # MS-DIAL unit triage
 
-Skill version: **1.3.0**.
+Skill version: **1.5.0**.
+
+For a read-Unknown header with confirmed MS2, never silently infer its execution type. Follow
+[person-decided acquisition](../../../docs/person-decided-acquisition.md): raise `acquisition_unresolved`
+with an exact per-relative-input DDA/SWATH/AIF proposal in the post-preflight spec. Show that question
+and the file list to the person. Only their subsequent conversation answer, recorded by the existing
+answer command and cited by the revision, can support a ready triage. Development approval is not that
+answer. Retain the flag and the exact review-log entry reference in the revised spec; never fabricate
+`--by`, an answer, or a blanket override. Typed headers and MS1-only files cannot use this exception.
+Obtain one explicit decision per unit for the complete displayed file/type mapping. Record it with
+`--decision-id <shown hash> --accept-unit`, or record rejection with `--reject-all-shown`; never infer
+structured consent from free text. The ready revision must retain exactly the accepted mapping.
+Partial acceptance requires a revised question and new confirmation, not an agent-selected subset.
+Single-CE AIF runs as SWATH at cutoff 0 under `single_ce_aif_as_swath_2026_10_07`, for header and person
+bases alike. Record a person's acquired AIF separately from the SWATH processing basis. Multi-CE,
+including mixed single/multi-CE files, still requires #825 and the unchanged #106 cutoff/factor.
+Never reclassify DDA or SWATH based on CE count. Missing independent original evidence
+holds ACQ-1; any refused person decision holds the entire unit. Split children inherit only their
+own admitted decisions while retaining the original evidence hashes.
 
 ## Why this exists
 
@@ -53,6 +71,11 @@ manifest digest that carries it. Never describe it as decided, accepted or confi
   address in a spec: it is released byte for byte. Private libraries play no part in triage.
 
 ## Inputs
+
+- In a header-disagreement revision, each revised unit may have `r<N>/header.json`, bound as `raw_header_facts`.
+  Read every offered unit's facts, including both units when pairing QC files within one accession. Cite these as
+  `raw_header` evidence only in `phase: post_preflight`. They preserve method evidence and MS1/MS2 presence, not a
+  person's decision. Follow the person's answer only as worded; do not widen the MS1-only policy.
 
 - `digest.md`: **read it first.** It is a view of the other inputs, built by code: the units and their declared
   settings, one table of every row (row index per unit, varying Catalog attributes, mwTab factors that differ from the
