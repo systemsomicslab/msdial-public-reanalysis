@@ -36,6 +36,12 @@ def binding_problem(value: Any) -> str | None:
     return None
 
 
+def safe_relative_identity(value: Any) -> bool:
+    return (isinstance(value, str) and bool(value) and not value.startswith(("/", "\\"))
+            and ":" not in value and not any(ord(char) < 32 for char in value)
+            and ".." not in value.replace("\\", "/").split("/"))
+
+
 def read_event(ledger: Path, seq: int, unit: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     """Return (portable binding, full row, parsed detail); refuse unrelated events."""
     if type(seq) is not int or seq < 1:
@@ -126,8 +132,8 @@ def header_facts(ledger: Path, binding: dict[str, Any], unit: str,
     files = []
     for item in detail.get("files", []):
         member = item.get("member_path") or item.get("file")
-        if (not isinstance(member, str) or member.startswith(("/", "\\")) or ":" in member
-                or ".." in member.replace("\\", "/").split("/")):
+        if not safe_relative_identity(member) or any(
+                not safe_relative_identity(item[key]) for key in ("file", "member_path") if key in item):
             raise ValueError("header event has no safe relative member path")
         matches = by_member.get(member.replace("\\", "/"), [])
         if len(matches) != 1:
@@ -145,7 +151,8 @@ def header_facts(ledger: Path, binding: dict[str, Any], unit: str,
                 raise ValueError(f"preflight {key} differs from the bound header event for {member}")
         allowed = ("file", "member_path", "row_index", "basis", "outcome", "result", "reasons",
                    "ion_mode", "acquisition_mode")
-        files.append({"event": portable({k: item[k] for k in allowed if k in item}),
+        files.append({"event": {k: item[k] if k in ("file", "member_path") else portable(item[k])
+                                 for k in allowed if k in item},
                       "acquisition": portable(facts)})
     if not files:
         raise ValueError("header event contains no file facts")

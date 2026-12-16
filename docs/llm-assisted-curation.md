@@ -1457,6 +1457,12 @@ revises once. Each stage4b held study has two polarity-child events (747/754, 92
 two answers and two revisions, one per event. A prior retry header pins the preflight hash only if its `header_event`
 matches the current binding; corrupt prior headers and changed bound preflights refuse with a reason.
 
+The wrapper independently requires the event's `triage_sha256` to belong to the payload's revision lineage.
+Validated relative `file` and `member_path` identities are preserved verbatim, including `@` and account-name
+words; they are source keys, not operator attribution. Absolute or traversal identities refuse. Header prose is
+scrubbed and checked with `Scrubber.found()` before writing; an identity containing a secret refuses explicitly
+instead of silently changing the key. These checks do not authorize a real person answer or campaign operation.
+
 To build:
 - the pilot replay of the token diet (no download): ST002747, ST002798 and ST002283 triaged again into a new pilot
   campaign directory; per unit `selection_sha256` compared with the pilot payloads (only the D1 and D2 status changes

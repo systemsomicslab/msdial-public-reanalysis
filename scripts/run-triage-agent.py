@@ -303,7 +303,8 @@ _DRIVE_PATH = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:" + _SEP + r"(?:[^\\/\r\n\t\
                          r"[^\\/\s\"'<>|*?:,;)\]}]*")
 _UNC_PATH = re.compile(r"(?<![A-Za-z0-9:])(?:\\\\\\\\|\\\\)[A-Za-z0-9._$-]+(?:" + _SEP + r"[^\\/\s\"'<>|*?:,;)\]}]+)+")
 # A POSIX home or user profile path (/home/<name>/..., /Users/<name>/...), which the release check refuses as well.
-_PROFILE_PATH = re.compile(r"(?<!\S)/(?!/)[^\s\"'<>|*?:,;]+")
+_PROFILE_PATH = re.compile(r"(?<![A-Za-z0-9._~-])/(?:home|Users)/[^/\s\"'<>|*?:,;)\]}]+(?:/[^/\s\"'<>|*?:,;)\]}]*)*")
+_POSIX_PATH = re.compile(r"(?<!\S)/(?!/)[^\s\"'<>|*?:,;]+")
 _FILE_PATH = re.compile(r"file:/+[^\r\n,;\"<>]+", re.IGNORECASE)
 
 
@@ -353,7 +354,8 @@ class Scrubber:
         out = _FILE_PATH.sub(lambda m: "<external>/" + _basename(m.group(0)), out)
         out = _DRIVE_PATH.sub(lambda m: "<external>/" + _basename(m.group(0)), out)
         out = _UNC_PATH.sub(lambda m: "<external>/" + _basename(m.group(0)), out)
-        return _PROFILE_PATH.sub(lambda m: "<external>/" + _basename(m.group(0)), out)
+        out = _PROFILE_PATH.sub(lambda m: "<external>/" + _basename(m.group(0)), out)
+        return _POSIX_PATH.sub(lambda m: "<external>/" + _basename(m.group(0)), out)
 
     def found(self, value: str) -> list[str]:
         """What `value` holds that a released file must not: an absolute path, an e-mail address, a secret, an operator's
@@ -389,6 +391,31 @@ class Scrubber:
         if isinstance(value, (list, tuple)):
             return [self.value(item) for item in value]
         return value
+
+
+def portable_header(data: bytes, scrub: Scrubber) -> bytes:
+    """Scrub prose, not validated identities; refuse conflicting identities instead of rewriting them."""
+    from header_evidence import safe_relative_identity
+    document = json.loads(data)
+    identities = []
+    for item in document["files"]:
+        event = item["event"]
+        identity = {key: event.pop(key) for key in ("file", "member_path") if key in event}
+        for value in identity.values():
+            if not safe_relative_identity(value):
+                raise WrapperError("header identity is not a safe relative member path")
+            # Validated member identities may resemble account names or email addresses.
+            # They are source keys, not prose; never redact them into different keys.
+            if "a secret" in Scrubber([], []).found(value):
+                raise WrapperError("header identity has a privacy conflict; refusing without redaction")
+        identities.append(identity)
+    document = scrub.value(document)
+    problems = scrub.found(json.dumps(document, ensure_ascii=False))
+    if problems:
+        raise WrapperError("header.json privacy refusal: " + ", ".join(problems))
+    for item, identity in zip(document["files"], identities):
+        item["event"].update(identity)
+    return (json.dumps(document, indent=1, ensure_ascii=False) + "\n").encode("utf-8")
 
 
 def _basename(path: str) -> str:
@@ -642,6 +669,7 @@ def release_safe_text(data: bytes) -> tuple[bytes | None, dict[str, str]]:
     out = _PROFILE_PATH.sub(lambda m: "<external>/" + _basename(m.group(0)),
                             _UNC_PATH.sub(lambda m: "<external>/" + _basename(m.group(0)),
                                           _DRIVE_PATH.sub(lambda m: "<external>/" + _basename(m.group(0)), text)))
+    out = _POSIX_PATH.sub(lambda m: "<external>/" + _basename(m.group(0)), out)
     released = out.encode("utf-8")
     if curated._holds_absolute_path(released):  # noqa: SLF001
         return None, {}
@@ -1802,8 +1830,11 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
         folder = inputs_dir / unit / f"r{number}"
         header = None
         if cause.get("kind") == "person_answer" and cause.get("header_event") is not None:
-            from header_evidence import binding_problem, header_facts
+            from header_evidence import binding_problem, header_facts, read_event
             binding = cause["header_event"]
+            problem = binding_problem(binding)
+            if problem:
+                raise WrapperError(problem)
             prior_header = folder / "header.json"
             expected = None
             if prior_header.is_file():
@@ -1827,6 +1858,11 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
             refusals = []
             for ledger in options.header_ledgers:
                 try:
+                    actual, _, detail = read_event(ledger, binding["seq"], unit)
+                    if actual != binding:
+                        raise ValueError("header event changed since the person's answer")
+                    if detail.get("triage_sha256") not in lineage:
+                        raise ValueError("header event triage_sha256 is not in the payload's lineage")
                     candidates.append(header_facts(ledger, binding, unit, expected,
                                                    redact_terms=operator_terms(options.redact_terms)))
                 except (OSError, ValueError) as error:
@@ -1836,6 +1872,7 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
                 raise WrapperError("header_event needs exactly one matching --header-ledger with unchanged event and preflight: "
                                    + ("; ".join(refusals) or f"{len(candidates)} matching ledgers"))
             header, source, fingerprint = candidates[0]
+            header = portable_header(header, Scrubber.for_session(session_root, operator_terms(options.redact_terms)))
             header_sources.append((source, fingerprint))
         if folder.exists():
             aside = long_path(options.session_root) / accession / f"superseded-{unit}-r{number}-{stamp}"
@@ -1850,8 +1887,6 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
             offered.setdefault(bound, Offered(bound, "digest" if item.get("role") == "triage_digest" else "bound", None, {}))
         folder.mkdir(parents=True)
         if header is not None:
-            scrub = Scrubber.for_session(session_root, operator_terms(options.redact_terms))
-            header = (json.dumps(scrub.value(json.loads(header)), indent=1, ensure_ascii=False) + "\n").encode("utf-8")
             (folder / "header.json").write_bytes(header)
             facts = Offered(f"inputs/{unit}/r{number}/header.json", "raw_header_facts", unit, {})
             offered[facts.path] = facts

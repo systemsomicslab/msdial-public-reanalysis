@@ -14,7 +14,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from header_evidence import QUESTION, header_facts, read_event
 
 
-def fixture(root, unit="AN004454", seq=1):
+IDENTITIES = [f"Atv@Cefeces_{i}.raw" for i in range(1, 7)] + ["Hiroshi/QC_01.mzML", "admin/QC_02.mzML"]
+
+
+def fixture(root, unit="AN004454", seq=1, decision="a" * 64, names=None):
     workspace = root / unit
     preflight = workspace / "provenance/raw-metadata-preflight.json"
     preflight.parent.mkdir(parents=True, exist_ok=True)
@@ -33,6 +36,21 @@ def fixture(root, unit="AN004454", seq=1):
         c.execute("INSERT INTO campaign_event VALUES (?, 'header_reconciliation', ?, ?)", (seq, unit, json.dumps({
             "verdict": "disagree", "reason": QUESTION, "files": [{"file": "QC.mzML", "member_path": "QC.mzML",
             "acquisition_mode": {"header": "Unknown"}, "ion_mode": {"header": "Positive"}}]})))
+    with contextlib.closing(sqlite3.connect(ledger)) as c, c:
+        detail = json.loads(c.execute("SELECT detail_json FROM campaign_event WHERE seq=?", (seq,)).fetchone()[0])
+        detail["triage_sha256"] = decision
+        if names is not None:
+            template = json.loads(preflight.read_bytes())[0]
+            records = []
+            detail["files"] = []
+            for index, name in enumerate(names):
+                record = json.loads(json.dumps(template))
+                record["source"]["filePath"] = str(workspace / "raw/data" / name)
+                record["acquisition"]["hasMs2"]["value"] = bool(index % 2)
+                records.append(record)
+                detail["files"].append({"file": name, "member_path": name})
+            preflight.write_text(json.dumps(records))
+        c.execute("UPDATE campaign_event SET detail_json=? WHERE seq=?", (json.dumps(detail), seq))
     return ledger, read_event(ledger, seq, unit)[0], preflight
 
 
@@ -45,7 +63,7 @@ class FactsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             ledger, _, source = fixture(Path(tmp))
             names = ["EZH2/ESI (+)/A677G_1.mzML", "EZH2/ESI (-)/A677G_1_neg.mzML", "dir (1)/f.mzML",
-                     "dir (+)/Users/f.mzML", "dir (-)/home/f.mzML"]
+                     "dir (+)/Users/f.mzML", "dir (-)/home/f.mzML", "Sample1_HCD@30.mzML", "Sample2_HCD@30.mzML"]
             record = json.loads(source.read_bytes())[0]
             records, files = [], []
             for name in names:
@@ -60,16 +78,41 @@ class FactsTests(unittest.TestCase):
             binding = read_event(ledger, 1, "AN004454")[0]
             data, _, _ = header_facts(ledger, binding, "AN004454")
             scrub = wrapper.Scrubber.for_session(Path(tmp), ())
-            released = (json.dumps(scrub.value(json.loads(data)), indent=1) + "\n").encode()
+            released = wrapper.portable_header(data, scrub)
             for content in (data, released):
                 facts = json.loads(content)
                 self.assertEqual([f["event"]["member_path"] for f in facts["files"]], names)
                 self.assertEqual([f["event"]["file"] for f in facts["files"]], names)
-                self.assertEqual(scrub.found(content.decode()), [])
+                for item in facts["files"]:
+                    for key in ("file", "member_path"):
+                        item["event"].pop(key)
+                self.assertEqual(scrub.found(json.dumps(facts)), [])
             for absolute in ("/private/data", "text /private/data", "file:///private/data", r"C:\private\data", r"\\nas\private\data"):
                 self.assertNotEqual(scrub.text(absolute), absolute)
-            for name in names:
-                self.assertEqual(scrub.text(name), name)
+
+    def test_at_and_operator_member_identities_keep_per_file_ms2(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict("os.environ", {"USERNAME": "Hiroshi", "USER": "admin"}):
+            ledger, binding, _ = fixture(Path(tmp), names=IDENTITIES)
+            data, _, _ = header_facts(ledger, binding, "AN004454", redact_terms=["Hiroshi", "admin"])
+            facts = json.loads(data)["files"]
+            self.assertEqual([f["event"]["file"] for f in facts], IDENTITIES)
+            self.assertEqual([f["event"]["member_path"] for f in facts], IDENTITIES)
+            self.assertEqual([f["acquisition"]["hasMs2"]["value"] for f in facts], [bool(i % 2) for i in range(8)])
+
+    def test_either_identity_field_must_be_safe_relative(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger, _, _ = fixture(Path(tmp))
+            for key in ("file", "member_path"):
+                for invalid in ("/home/private/QC.mzML", r"C:\private\QC.mzML", r"\\nas\share\QC.mzML",
+                                "../QC.mzML", "file:///private/QC.mzML", "QC\n.mzML"):
+                    with self.subTest(key=key, invalid=invalid):
+                        detail = {"verdict": "disagree", "reason": QUESTION,
+                                  "files": [{"file": "QC.mzML", "member_path": "QC.mzML", key: invalid}]}
+                        with contextlib.closing(sqlite3.connect(ledger)) as c, c:
+                            c.execute("UPDATE campaign_event SET detail_json=?", (json.dumps(detail),))
+                        binding = read_event(ledger, 1, "AN004454")[0]
+                        with self.assertRaisesRegex(ValueError, "safe relative"):
+                            header_facts(ledger, binding, "AN004454")
 
     def test_helper_removes_spaced_profile_path_and_individual_operator_words(self):
         with tempfile.TemporaryDirectory() as tmp:
