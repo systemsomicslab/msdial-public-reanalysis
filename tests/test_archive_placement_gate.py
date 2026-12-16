@@ -11,10 +11,10 @@ class ArchivePlacementGateTests(unittest.TestCase):
     def assert_both_refuse(self, unit, detail):
         report = verifier.Report(unit.root)
         verifier.check_analysis_inputs_are_the_inputs(report, unit.manifest, "", [], "")
-        self.assertEqual(verifier.FAIL, report.checks[0].status)
-        self.assertIn(detail, report.checks[0].detail)
-        self.assertEqual(verifier.FAIL, unit.sum1().status)
-        self.assertIn(detail, unit.sum1().detail)
+        for name, check in (("INP-1", report.checks[0]), ("SUM-1", unit.sum1())):
+            with self.subTest(check=name):
+                self.assertEqual(verifier.FAIL, check.status)
+                self.assertIn(detail, check.detail)
 
     def test_omissions_independently_refuse_without_any_placement_map(self):
         for location in ("record", "metadata"):

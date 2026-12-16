@@ -4217,16 +4217,20 @@ def _archive_declaration_problems(manifest: dict) -> list[str]:
             delivered.append((record, natural, _archive_placed_member(record, natural)))
     inputs = [_aif_input_key(str(row.get("path") or ""), root) for row in _lineage_rows(manifest)]
     inputs += [_archive_placed_member(record, path, reverse=True) for path in list(inputs) for record in mapped]
-    omitted = list(omissions)
+    omitted = []
+    for entry in omissions:
+        matches = [record for record in records if isinstance(record, dict) and isinstance(entry, dict)
+                   and str(record.get("archive_name") or "").casefold() == str(entry.get("archive") or "").casefold()]
+        omitted.append((entry, matches[0] if len(matches) == 1 else None))
     for record in records:
         if isinstance(record, dict):
-            omitted.extend(record.get("omitted_members") or [])
-    for entry in omitted:
+            omitted.extend((entry, record) for entry in record.get("omitted_members") or [])
+    for entry, omitted_owner in omitted:
         source = str(entry.get("source_path") or "") if isinstance(entry, dict) else ""
         if not source:
             problems.append("invalid omitted archive member")
         elif any(intersects(source, path) for path in inputs) or any(
-                str(record.get("archive_name") or "").casefold() != str(entry.get("archive") or "").casefold()
+                record is not omitted_owner
                 and (intersects(source, natural) or intersects(source, placed))
                 for record, natural, placed in delivered):
             problems.append("omitted archive source intersects delivered input/container: " + source)
