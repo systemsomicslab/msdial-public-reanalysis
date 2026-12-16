@@ -54,7 +54,8 @@ docs/llm-assisted-curation.md sections 2.1 to 2.3 (the "Context" paragraph and t
    session's harness folder; a validator that cannot run is an error verdict.
 
 REVISE (--revise <unit_id>=<seq>, one accession): the unit's current payload is revised because of review-log entry
-<seq> (a person_answer or a validator_verdict about it or a payload it supersedes; one entry causes one revision). The
+<seq> (a person_answer or an error/hold validator_verdict about it or a payload it supersedes; never a passing
+verdict; one entry causes one revision). The
 session gets the inputs the current record binds, the current spec, the current payload and the cause line, under
 prompts/unit-triage-revision.v2.md, and writes <accession>.spec.r<N>.json, a whole spec. Its expansion may change only
 the units named (X-SCOPE, against every unit's current payload); each named unit's payload is <unit_id>.r<M>.json with a
@@ -1788,6 +1789,9 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
         if used:
             raise WrapperError(f"review log entry {seq} already caused a revision of {unit} (entry {used[0].get('seq')}); "
                                "one cause revises once")
+        if cause.get("kind") == "validator_verdict" and cause.get("verdict") == "pass":
+            raise WrapperError(f"review log entry {seq} is a passing validator verdict; a revision requires "
+                               "the findings that made a payload an error or a hold, or a person's answer")
         number = _revision_number(path) + 1
         if (triage_dir / f"{unit}.r{number}.json").exists():
             raise WrapperError(f"{unit}.r{number}.json exists already")
@@ -1983,7 +1987,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--accessions-file", type=Path)
     parser.add_argument("--revise", action="append", metavar="UNIT_ID=SEQ",
                         help="revise this unit of the one accession named, because of this review-log entry (a "
-                             "person_answer or a validator_verdict about its current payload); repeatable")
+                             "person_answer or an error/hold validator_verdict about its current payload; a passing "
+                             "verdict cannot cause a revision); repeatable")
     parser.add_argument("--dry-run", action="store_true", help="prepare the inputs, the prompt and the session; do not "
                                                                  "launch the model")
     parser.add_argument("--max-parallel", type=int, default=1)

@@ -10209,6 +10209,7 @@ def check_class_proposal_was_accepted(report: Report, provenance: dict | None, r
     RUN POLICY: record_only, as the user named it (2026-10-01), as for CLS-1.
     """
     before = len(report.checks)
+    curated_parent = ""
     try:
         stage = "before-production"
         proposal = _class_proposal(provenance)
@@ -10226,6 +10227,23 @@ def check_class_proposal_was_accepted(report: Report, provenance: dict | None, r
         own_unit = str(((provenance or {}).get("project") or {}).get("analysis_unit_id") or "")
         split_from = (provenance or {}).get("split_from")
         parent_unit = str(split_from.get("analysis_unit_id") or "") if isinstance(split_from, dict) else ""
+        metadata = ((provenance or {}).get("project") or {}).get("repository_metadata") or {}
+        selection = metadata.get("curated_selection")
+        handoff = metadata.get("catalog_handoff")
+        if (record_unit and isinstance(selection, dict) and isinstance(handoff, dict)
+                and record_unit == selection.get("catalog_analysis_unit_id") == handoff.get("analysis_unit_id")):
+            child_key = selection.get("child_key")
+            polarity = selection.get("polarity_split")
+            expected_unit = ""
+            if isinstance(child_key, str) and child_key:
+                expected_unit = f"{record_unit}-{child_key}"
+            elif child_key is None and isinstance(polarity, dict):
+                # Same key contract as curated.polarity_split_key; not Mixed-split raw ownership.
+                suffix = {"positive": "pos", "negative": "neg"}.get(polarity.get("ion_mode"))
+                if suffix and polarity.get("parent_unit_id") == record_unit:
+                    expected_unit = f"{record_unit}-{suffix}"
+            if own_unit == expected_unit and expected_unit:
+                parent_unit = curated_parent = record_unit
         if record_unit and own_unit and record_unit not in {own_unit, parent_unit}:
             report.add("CLS-3", stage, "The executed grouping was ratified", FAIL,
                        f"The Class record was saved for unit {record_unit}, not for this unit ({own_unit}"
@@ -10282,6 +10300,8 @@ def check_class_proposal_was_accepted(report: Report, provenance: dict | None, r
             status=status, model=model, warnings=warnings[:4],
         )
     finally:
+        if curated_parent and len(report.checks) > before:
+            report.checks[-1].evidence.update(parent_unit=curated_parent, parent_basis="curated_selection")
         _unattributed_beside_the_decision(report, before, provenance)
 
 
