@@ -2614,5 +2614,108 @@ class GroupOrderTests(unittest.TestCase):
                          "known sizes smallest first; then unknown sizes by object count, never ranked as 0 bytes")
 
 
+class CuratedChildReplanTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.workspace = self.root / "analysis"
+        self.unit = {"unit_id": "parent", "repository": "metabolomics_workbench", "accession": "ST-SYN",
+                     "ion_mode": "Positive", "acquisition_mode": "Mixed", "pool": "declared"}
+        self.entries = [{"child": {"child_key": key, "ion_mode": "Positive", "acquisition_mode": mode},
+                         "curated_selection": {}, "class_on_triaged_rows": {}}
+                        for key, mode in (("DDA", "DDA"), ("SWATH", "SWATH"))]
+
+    def states(self):
+        world = campaign_fakes.World(self.root, ["parent-DDA", "parent-SWATH"])
+        with world.open() as book:
+            book.connection.execute("UPDATE unit SET state='done', terminal_reason='outputs_produced' WHERE unit_key='parent-DDA'")
+            book.connection.execute("UPDATE unit SET state='failed', terminal_reason='download_failed' WHERE unit_key='parent-SWATH'")
+            book.revoke("approval-1", "Synthetic Tester", "synthetic replan", "2026-12-14T00:00:00+00:00")
+        return plan.replan_states(self.workspace, ["test-campaign"])
+
+    def own(self, key, campaign):
+        directory = self.workspace / self.unit["repository"] / self.unit["accession"] / key / "provenance"
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "campaign-authorization.json").write_text(json.dumps(
+            {"schema": plan.AUTHORIZATION_SCHEMA, "campaign_id": campaign}), encoding="utf-8")
+
+    def expand(self, replan, reopen=None):
+        exclusions = []
+        units = plan._curated_units(self.unit, self.entries, "synthetic-next", replan, reopen,
+                                    workspace_root=self.workspace, exclusions=exclusions)
+        return units, exclusions
+
+    def test_done_child_is_excluded_with_its_campaign_failed_child_remains(self):
+        states = self.states()
+        self.own("parent-DDA", "test-campaign")
+        self.own("parent-SWATH", "test-campaign")
+        units, excluded = self.expand(states)
+        self.assertEqual(["parent-SWATH"], [unit["unit_key"] for unit in units])
+        self.assertEqual({"campaign_id": "test-campaign", "state": "failed"}, units[0]["replanned_from"])
+        self.assertEqual(("campaign_workspace", "parent-DDA", "test-campaign"),
+                         (excluded[0]["reason"], excluded[0]["unit_key"], excluded[0]["campaign_id"]))
+        self.assertIn("parent-DDA", excluded[0]["detail"])
+
+    def test_child_in_an_unnamed_campaign_is_excluded_without_overwriting_its_workspace(self):
+        self.own("parent-DDA", "not-selected")
+        units, excluded = self.expand({})
+        self.assertEqual(["parent-SWATH"], [item["unit_key"] for item in units])
+        self.assertEqual("not-selected", excluded[0]["campaign_id"])
+        self.assertEqual("parent-DDA", excluded[0]["unit_key"])
+        self.assertIn("made by campaign not-selected", excluded[0]["detail"])
+        self.assertNotIn("unknown", excluded[0]["detail"])
+
+    def test_child_skip_requires_an_audit_collector(self):
+        with self.assertRaisesRegex(plan.PlanError, "exclusions collector"):
+            plan._curated_units(self.unit, self.entries, "next", self.states(), None)
+
+    def test_child_exclusion_keeps_the_build_shaped_selection_basis(self):
+        self.unit.pop("pool")
+        self.unit["selection_basis"] = "declared"
+        _, excluded = self.expand(self.states())
+        self.assertEqual("declared", excluded[0]["selection_basis"])
+
+    def test_reopened_done_child_is_planned_in_a_new_workspace(self):
+        states = self.states()
+        self.own("parent-DDA", "test-campaign")
+        self.unit["replanned_from"] = {"campaign_id": "older", "state": "split_done"}
+        units, excluded = self.expand(states, {"parent": {"reason_code": "synthetic_fix"}})
+        done = next(unit for unit in units if unit["unit_key"] == "parent-DDA")
+        self.assertEqual("parent-DDA@synthetic-next", done["workspace_name"])
+        self.assertEqual("done", done["reopened_from"]["state"])
+        self.assertEqual("test-campaign", done["reopened_from"]["campaign_id"])
+        self.assertEqual([], excluded)
+
+    def test_parent_older_campaign_does_not_override_child_workspace_provenance(self):
+        states = self.states()
+        self.own("parent", "older")
+        self.own("parent-SWATH", "test-campaign")
+        self.unit["replanned_from"] = {"campaign_id": "older", "state": "failed"}
+        units, excluded = self.expand({"older": {"parent": "failed"}, **states})
+        self.assertEqual(["parent-SWATH"], [unit["unit_key"] for unit in units])
+        self.assertEqual("test-campaign", units[0]["replanned_from"]["campaign_id"])
+        self.assertEqual("parent-DDA", excluded[0]["unit_key"])
+
+    def test_reopened_children_without_workspaces_keep_parent_origin(self):
+        origin = {"campaign_id": "older", "state": "split_done"}
+        self.unit["replanned_from"] = origin
+        units, excluded = self.expand({"older": {"parent": "split_done"}},
+                                      {"parent": {"reason_code": "synthetic_fix"}})
+        self.assertEqual(2, len(units))
+        self.assertEqual([], excluded)
+        for unit in units:
+            self.assertEqual({**origin, "reason_code": "synthetic_fix"}, unit["reopened_from"])
+            self.assertNotIn("replanned_from", unit)
+
+    def test_unit_without_children_keeps_the_same_canonical_payload(self):
+        entry = {"child": None, "curated_selection": {}, "class_on_triaged_rows": {}}
+        expected = {**self.unit, "unit_key": "parent", "workspace_name": "parent",
+                    "curated_selection": {}, "class_on_triaged_rows": {}}
+        actual = plan._curated_units(self.unit, [entry], "synthetic-next", {}, None,
+                                     workspace_root=self.workspace, exclusions=[])
+        self.assertEqual(json.dumps([expected], sort_keys=True), json.dumps(actual, sort_keys=True))
+
+
 if __name__ == "__main__":
     unittest.main()
