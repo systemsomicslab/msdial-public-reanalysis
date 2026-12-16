@@ -27,6 +27,9 @@ writes or run/resume migration. Other schema versions refuse.
 `campaign-resources.local.json` beside this code). Its library locations and
 directories are redacted with `policy.redactor(libraries)` before the verdict
 reaches either the ledger or the supplement. No library contents are read.
+Every library pinned by the campaign must be located by that map, as for `run`.
+A missing entry refuses with exit 2 before exporting or running the gate, or
+writing a report, verdict or supplement. A partial map is not enough for redaction.
 
 For each evaluation it creates a unique `gate/<unit>/regate-<id>/report.json`,
 appends a `final` row to `gate_verdict` with detail `regate`, and atomically appends
@@ -74,8 +77,11 @@ subsequent `regate_update_intent` / `regate_update_result` events describe updat
 There is **no atomic cross-database transaction**. First the verdict is appended;
 then local terminal terms and an intent event commit together; then the Catalog
 port is called and a result event is appended. A crash after intent leaves
-`unknown_pending`; a negative response is `unconfirmed`; an exception is
-`unknown_exception` (the remote write may have happened). Only an acknowledged
+`unknown_pending`; an unacknowledged response is `unconfirmed` and does not prove
+that no remote write occurred. An exception is `unknown_exception` (the remote
+write may have happened). The real `CatalogPort` catches tool exceptions and
+returns `{ok: false, reason: 'exception'}`; this shape is also `unknown_exception`,
+not a definitive negative response. Only an acknowledged
 success is `confirmed` / `catalog_updated=true`. Audit-write failure propagates,
 leaving the intent, never a fabricated success. Local changes are not rolled back
 on a Catalog failure. The author must reconcile pending/unconfirmed outcomes;

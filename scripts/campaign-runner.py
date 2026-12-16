@@ -1103,8 +1103,11 @@ def command_regate(args: argparse.Namespace) -> int:
     regate._component(args.campaign)
     path = _approved_ledger(args)
     libraries = ports.load_resources(args.resources or DEFAULT_RESOURCES)['libraries']
-    with regate.gate_snapshot(args.gate_repo, args.gate_commit) as (script, commit):
-        with regate.RegateLedger(path, update_terminal_catalog=args.update_terminal_catalog) as book:
+    with regate.RegateLedger(path, update_terminal_catalog=args.update_terminal_catalog) as book:
+        missing = sorted({item['name'] for item in book.campaign()['pins'].get('libraries') or []} - set(libraries))
+        if missing:
+            raise regate.LedgerError(f"The resource map does not locate the pinned libraries {', '.join(missing)}.")
+        with regate.gate_snapshot(args.gate_repo, args.gate_commit) as (script, commit):
             catalog = ports.CatalogPort(book.campaign()['catalog_database']) if args.update_terminal_catalog else None
             results = regate.record(book, args.unit, workspace_root=args.workspace_root, script=script,
                                     gate_commit=commit, now=_now(), timeout=args.timeout, libraries=libraries,

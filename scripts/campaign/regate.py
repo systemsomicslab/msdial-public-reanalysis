@@ -118,7 +118,12 @@ class RegateLedger(Ledger):
                     gate_verdict=policy.gate_verdict_token(0),
                     provenance={'regate': {'gate_commit': verdict['gate_commit'],
                                            'report_sha256': verdict['report_sha256']}})
-                status = 'confirmed' if result.get('ok') is True else 'unconfirmed'
+                if result.get('ok') is True:
+                    status = 'confirmed'
+                elif result.get('reason') == 'exception':
+                    status = 'unknown_exception'
+                else:
+                    status = 'unconfirmed'
             except Exception:
                 status = 'unknown_exception'
             self.event('regate_update_result', now, {'verdict_id': verdict_id,

@@ -187,7 +187,7 @@ class RegateTests(unittest.TestCase):
         output = io.StringIO()
         resources = self.root / 'resources.json'
         resources.write_text(json.dumps({'schema': 'msdial-campaign-resources.v1',
-                                        'libraries': {library.name: str(library)}}), encoding='utf-8')
+                                        'libraries': {**self.world.libraries, library.name: str(library)}}), encoding='utf-8')
         with contextlib.redirect_stdout(output):
             code = cli.main(['--workspace-root', str(self.world.workspace_root),
                              '--interactive-root', str(self.root / 'no-interactive'),
@@ -204,6 +204,34 @@ class RegateTests(unittest.TestCase):
         self.assertEqual('pending', self.book.unit('u2')['state'])
         self.assertEqual([], self.book.gate_verdicts('u2'))
         self.assertEqual('outputs_produced', self.book.unit('u1')['terminal_reason'])
+
+    def test_cli_refuses_incomplete_library_map_before_export_or_gate(self):
+        spec = importlib.util.spec_from_file_location('regate_cli_missing_library',
+                                                      Path(__file__).parents[1] / 'scripts/campaign-runner.py')
+        cli = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cli)
+        resources = self.root / 'incomplete-resources.json'
+        unrelated = self.root / 'unrelated.msp'
+        unrelated.write_text('synthetic only', encoding='utf-8')
+        resources.write_text(json.dumps({'schema': 'msdial-campaign-resources.v1',
+                                        'libraries': {unrelated.name: str(unrelated)}}), encoding='utf-8')
+        before = self.snapshot()
+        old_verdicts = self.book.gate_verdicts()
+        error = io.StringIO()
+        with patch.object(regate, 'gate_snapshot', return_value=contextlib.nullcontext((self.script, COMMIT))) as export:
+            with patch.object(regate.GatePort, 'run', return_value={'outcome': 'timeout', 'gate_commit': COMMIT}) as gate, contextlib.redirect_stderr(error):
+                code = cli.main(['--workspace-root', str(self.world.workspace_root),
+                                 'regate', '--campaign', 'test-campaign', '--unit', 'u1',
+                                 '--resources', str(resources), '--gate-commit', COMMIT])
+        self.assertEqual(2, code)
+        self.assertIn('resource map does not locate the pinned libraries', error.getvalue())
+        for item in self.book.campaign()['pins']['libraries']:
+            self.assertIn(item['name'], error.getvalue())
+        export.assert_not_called()
+        gate.assert_not_called()
+        self.assertEqual(before, self.snapshot())
+        self.assertEqual(old_verdicts, self.book.gate_verdicts())
+        self.assertFalse((self.workspace / 'provenance/campaign-regate').exists())
 
     def test_in_transaction_runner_claim_and_workspace_race_refuse(self):
         for column, value, message in (('pid', 123, 'runner claimed'),
@@ -332,6 +360,49 @@ class RegateTests(unittest.TestCase):
                             script=self.script, gate_commit=COMMIT, now=NOW, update_terminal_catalog=True, catalog=catalog)
                     gate.assert_not_called()
                 catalog.regate_run.return_value[field] = original
+
+    def test_opt_in_promotion_rechecks_unit_and_runner_after_verdict_append(self):
+        original = self.book.unit('u1')
+        for column, changed in (('state', 'failed'), ('workspace', 'changed'),
+                                ('run_job_id', 'other-job'), ('terminal_reason', 'other'),
+                                ('catalog_unit_id', 'other-unit'), ('pid', 123)):
+            with self.subTest(column=column):
+                self.book.connection.execute('UPDATE runner SET pid=NULL WHERE id=1')
+                for field in ('state', 'workspace', 'run_job_id', 'terminal_reason', 'catalog_unit_id'):
+                    self.book.connection.execute(f'UPDATE unit SET {field}=? WHERE unit_key=?', (original[field], 'u1'))
+                catalog = self.opt_in()
+                intents = self.book.events('regate_update_intent')
+                with regate.RegateLedger(self.book.path, update_terminal_catalog=True) as book:
+                    append = book.append_regate
+                    def race(*args, **kwargs):
+                        result = append(*args, **kwargs)
+                        if column == 'pid':
+                            self.book.connection.execute('UPDATE runner SET pid=123 WHERE id=1')
+                        else:
+                            self.book.connection.execute(f'UPDATE unit SET {column}=? WHERE unit_key=?',
+                                                         (changed, 'u1'))
+                        return result
+                    with patch.object(book, 'append_regate', side_effect=race):
+                        with self.assertRaisesRegex(ledger.LedgerError, 'identity/runner changed'):
+                            regate.record(book, ['u1'], workspace_root=self.world.workspace_root,
+                                script=self.script, gate_commit=COMMIT, now=NOW,
+                                update_terminal_catalog=True, catalog=catalog)
+                catalog.record_run.assert_not_called()
+                self.assertEqual(intents, self.book.events('regate_update_intent'))
+    def test_real_catalog_port_exception_shape_is_an_unknown_outcome(self):
+        from campaign.ports import CatalogPort
+        port = CatalogPort.__new__(CatalogPort)
+        port.database = 'synthetic-only.sqlite'
+        port.tools = Mock()
+        port.tools.msdial_catalog_record_analysis_run.side_effect = OSError('synthetic response lost after write')
+        catalog = self.opt_in()
+        catalog.record_run.side_effect = port.record_run
+        with regate.RegateLedger(self.book.path, update_terminal_catalog=True) as book:
+            [result] = regate.record(book, ['u1'], workspace_root=self.world.workspace_root,
+                script=self.script, gate_commit=COMMIT, now=NOW, update_terminal_catalog=True, catalog=catalog)
+        self.assertEqual('unknown_exception', result['catalog_status'])
+        self.assertFalse(result['catalog_updated'])
+        self.assertIn('unknown_exception', self.book.events('regate_update_result')[-1]['detail_json'])
 
     def test_opt_in_rechecks_identity_after_gate_and_rolls_back_local_failure(self):
         catalog = self.opt_in()
