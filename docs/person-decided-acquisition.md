@@ -78,8 +78,10 @@ The pin records `person_decided_acquisition: true` only when the loaded
 `repository_reanalysis.PERSON_DECIDED_ACQUISITION_CAPABILITY` marker matches exactly.
 `verify-env` requires the same loaded-module capability whenever the ledger's recorded
 Interactive pin has `person_decided_acquisition: true`; the campaign row itself does not contain units.
-A release number
-alone is not sufficient; campaigns without a frozen person request do not require it.
+A release number alone is not sufficient. The execution environment preserves
+the recorded pin's capability even when no unit freezes a person request; only
+the planning/approval request-specific guard is conditional on such a request.
+This includes campaigns pinned to capable Interactive code from 0.5.77 onward.
 
 ## Disposition and gate
 
