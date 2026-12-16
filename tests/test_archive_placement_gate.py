@@ -47,6 +47,16 @@ class ArchivePlacementGateTests(unittest.TestCase):
                 {"archive": "a.zip", "source_path": "deep/sample.d"}]
             self.assertIn("omitted archive", " ".join(verifier._archive_declaration_problems(unit.manifest)))
 
+    def test_same_basename_does_not_hide_another_records_delivery(self):
+        with tempfile.TemporaryDirectory() as root:
+            unit = LineageUnit(root)
+            unit.archive("a.zip", {}, listed={"deep/sample.d/method.m/data": b"method"})
+            unit.archive("b.zip", {"deep/sample.d/MSScan.bin": b"scan"})
+            first, second = unit.manifest["archive_extractions"]
+            second["archive_name"] = first["archive_name"]
+            first["omitted_members"] = [{"archive": "a.zip", "source_path": "deep/sample.d"}]
+            self.assertIn("omitted archive", " ".join(verifier._archive_declaration_problems(unit.manifest)))
+
     def test_unrelated_omission_does_not_refuse_whole_kept_method(self):
         with tempfile.TemporaryDirectory() as root:
             unit, record, original, placed = self.fixture(root)
