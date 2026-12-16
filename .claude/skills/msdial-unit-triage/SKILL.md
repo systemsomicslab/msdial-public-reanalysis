@@ -13,7 +13,7 @@ allowed-tools:
 
 # MS-DIAL unit triage
 
-Skill version: **1.4.0**.
+Skill version: **1.5.0**.
 
 For a read-Unknown header with confirmed MS2, never silently infer its execution type. Follow
 [person-decided acquisition](../../../docs/person-decided-acquisition.md): raise `acquisition_unresolved`

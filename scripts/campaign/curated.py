@@ -1318,9 +1318,6 @@ def read_reopen(path: Path) -> dict[str, dict[str, Any]]:
 
 # ---- the review log ------------------------------------------------------------------------------------------------
 
-REVIEW_LOG_OPTIONAL_FIELDS = {"person_answer": ("header_event", "acquisition_acceptance")}
-
-
 def append_review_log(accession_dir: Path, kind: str, decision_id: str | None, at: str, **fields: Any) -> dict[str, Any]:
     """Append one entry to the accession's review-log.jsonl: seq, at, kind, decision_id and prev_sha256 (sha256 of the
     previous line's bytes, null for the first), with the kind's fields. Never rewrites a line.

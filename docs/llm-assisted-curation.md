@@ -282,7 +282,7 @@ recomputed; no private ledger path is recorded. The event's `triage_sha256` must
 its revision lineage, not merely a matching unit key. Every other code still requires a question the payload raises.
 
 **Read-Unknown acquisition (B2, 2026-12-11).** The default remains exclusion as
-`acquisition_unresolved`. From skill 1.4.0, the per-file decision follows the flow below.
+`acquisition_unresolved`. From skill 1.5.0, the per-file decision follows the flow below.
 A per-file exception follows the same question, person-answer, revision and
 manifest-approval path, never a declaration or agent inference. See
 [the exact contract and gate checks](person-decided-acquisition.md). `T-ACQUISITION` and
@@ -315,7 +315,7 @@ launched the agent (`scripts/run-triage-agent.py`), from the harness's own trans
     {"role": "metadata_text", "path": "inputs/AN004552.mwtab.txt", "sha256": "...", "bytes": 0,
      "source_url": "https://www.metabolomicsworkbench.org/rest/study/analysis_id/AN004552/mwtab/txt"}
   ],
-  "skill": {"name": "msdial-unit-triage", "version": "1.4.0", "path": ".claude/skills/msdial-unit-triage/SKILL.md",
+  "skill": {"name": "msdial-unit-triage", "version": "1.5.0", "path": ".claude/skills/msdial-unit-triage/SKILL.md",
             "sha256": "...", "repo_commit": "<40 hex>"},
   "wrapper": {"path": "scripts/run-triage-agent.py", "sha256": "...", "repo_commit": "<40 hex, or null>"},
   "prompt": {"template_path": "prompts/unit-triage-task.v2.md", "template_sha256": "...",
@@ -342,7 +342,7 @@ launched the agent (`scripts/run-triage-agent.py`), from the harness's own trans
                "script": {"path": "scripts/triage-digest.py", "version": "1.1.0", "sha256": "...",
                           "repo_commit": "<40 hex>"}},
     "context": {"decided_at": "<finished_at>", "model": "claude-opus-5-5", "agent": "claude-code",
-                "skill_version": "1.4.0", "purpose": null}
+                "skill_version": "1.5.0", "purpose": null}
   }
 }
 ```
@@ -1454,7 +1454,7 @@ Built:
   `expand-triage-spec.py` 1.1.0; `triage-digest.py` 1.1.0 (MS-level words and method folders); the plan's
   `triage_unit_excluded`.
 
-Built with skill 1.4.0: a `person_answer` with an optional `header_event` can revise a header disagreement. Supply its source with
+Built with skill 1.5.0: a `person_answer` with an optional `header_event` can revise a header disagreement. Supply its source with
 `run-triage-agent.py --header-ledger <ledger.sqlite>` (repeatable). The wrapper opens the ledger read-only, verifies
 the complete event-row fingerprint, reads the unit workspace's preflight and offers sanitized
 `inputs/<unit>/r<N>/header.json` as `raw_header_facts`, bound byte for byte in every revised unit's record. The file

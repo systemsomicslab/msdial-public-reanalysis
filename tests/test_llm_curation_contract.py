@@ -21,6 +21,7 @@ holds the runner's scripts/campaign/curated.py, the reference implementation is 
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import importlib
 import json
@@ -414,6 +415,16 @@ class ImplementationsAgree(unittest.TestCase):
         self._compare_class_keys(module)
         self.assertEqual(tuple(module.DECISION_KINDS), LEDGER_KINDS)
         self.assertEqual({kind: tuple(fields) for kind, fields in module.REVIEW_LOG_KINDS.items()}, REVIEW_LOG_KINDS)
+
+    def test_optional_review_fields_have_one_shared_definition(self):
+        source = ROOT / "scripts/campaign/curated.py"
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        definitions = [node for node in tree.body if isinstance(node, ast.Assign)
+                       and any(isinstance(target, ast.Name) and target.id == "REVIEW_LOG_OPTIONAL_FIELDS"
+                               for target in node.targets)]
+        self.assertEqual(1, len(definitions))
+        self.assertEqual({"person_answer": ("header_event", "acquisition_acceptance")},
+                         ast.literal_eval(definitions[0].value))
 
 
 class ContextTheModelSaw(unittest.TestCase):
