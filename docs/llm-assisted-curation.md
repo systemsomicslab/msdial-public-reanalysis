@@ -535,7 +535,7 @@ file run a POS process and a NEG process separately." With `plan --triage-dir ..
 every row left out for the question naming its member: `validate-triage.py` `polarity_split_refusal`) becomes two
 run units, `<unit_id>-pos` and `<unit_id>-neg`, in its download group, both with the unit's Class.
 
-The same decision reaches an older `out_of_scope` parent only when polarity switching is its sole cause: no
+From skill 1.6.0, the same decision reaches an older `out_of_scope` parent only when polarity switching is its sole cause: no
 out-of-scope row/member or GC, targeted, DI or imaging flag. Such a child records `derived_from.parent_status`
 as `out_of_scope`; existing `needs_person` derivations remain byte-identical. Other questions still refuse.
 
