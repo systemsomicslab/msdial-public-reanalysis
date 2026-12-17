@@ -447,8 +447,9 @@ files before and at the approval, and the answers people give about them. Each e
 | `digest_approval` | `manifest_digest`, `approval_id`, `by` (copied from the ledger's `manifest_approved`) | `campaign-runner.py approve`, one entry per decision the approved manifest covers (the children of one triage share it) |
 
 **Revisions.** `run-triage-agent.py --campaign-dir <dir> --accession <accession> --revise <unit_id>=<seq>`
-revises a unit of a triaged accession because of review-log entry `<seq>`, a `person_answer` or a
-`validator_verdict` about the unit's current payload or one it supersedes; one entry causes one revision. The
+revises a unit of a triaged accession because of review-log entry `<seq>`, a `person_answer` or an error/hold
+`validator_verdict` about the unit's current payload or one it supersedes. A passing verdict cannot cause a
+revision: there are no error or hold findings to settle. One entry causes one revision. The
 session gets the inputs the current payload's record binds, unchanged (their sha256 checked), the current spec as
 `inputs\spec.r<N>\previous.spec.json`, the current payload as `inputs\<unit_id>\r<M>\previous.json` and the cause
 line as the log holds it as `cause.json`, under `prompts/unit-triage-revision.v2.md`, and writes the whole spec again
@@ -551,7 +552,8 @@ counts `seq` out of order or does not chain), `L-ENTRY` (a kind or a field outsi
 `L-PAYLOAD` (a `decision_id`, or a revision's `supersedes` or `new_decision_id`, that is no payload of the
 accession), `L-CAUSE` (the cause is not an entry of its kind at that `seq`: a `person_answer` or
 `validator_verdict` of the same review log, before the revision and about this decision or one it supersedes, or a
-ledger `header_reconciliation` line of that `seq` about the revised unit or one of its children), `L-FLAG` (the
+ledger `header_reconciliation` line of that `seq` about the revised unit or one of its children; a passing
+validator verdict is not an admissible cause because it contains no error or hold to settle), `L-FLAG` (the
 blocking flag dropped without a named person's answer to its code, read as `validate-triage.py` `T-REVISION` reads
 it), `D-CHAIN` (a ledger line that does not parse, counts out of order, does not chain or has no standing),
 `D-ENTRY` (a ledger kind the export does not write), `D-PATH` (a ledger line holding an absolute path),

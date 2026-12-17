@@ -729,11 +729,33 @@ class RevisionTests(WrapperCase):
         self.assertEqual(code, 3)
         self.assertIn("has no entry 99", summary["problems"][0])
         log, _ = vt.read_review_log(self.triage_dir())
+        passed = next(e for e in log if e.get("kind") == "validator_verdict"
+                      and e.get("verdict") == "pass"
+                      and e["decision_id"] == sha((self.triage_dir() / f"{self.UNIT}.json").read_bytes()))
+        self.set_spec(lambda unit: unit.update(rationale="A real change after the passing verdict."))
+        code, [summary] = self.run_wrapper("ok", "--revise", f"{self.UNIT}={passed['seq']}")
+        self.assertEqual(3, code, summary)
+        self.assertIn("passing validator verdict", summary["problems"][0])
+        log, _ = vt.read_review_log(self.triage_dir())
         other = next(e for e in log if e["decision_id"] != sha((self.triage_dir() / f"{self.UNIT}.json").read_bytes()))
         code, [summary] = self.run_wrapper("ok", "--revise", f"{self.UNIT}={other['seq']}")
         self.assertIn("another decision", summary["problems"][0])
         with self.assertRaises(SystemExit):
             self.run_wrapper("ok", "--revise", f"{self.UNIT}=1", accessions=["ST002747", "ST004606"])
+
+    def test_error_and_hold_verdicts_can_cause_a_revision(self) -> None:
+        code, [summary] = self.run_wrapper("ok")
+        self.assertEqual(code, 0, summary)
+        for verdict in ("error", "hold"):
+            with self.subTest(verdict=verdict):
+                current = curated.payload_path(self.triage_dir(), self.UNIT)
+                cause = curated.append_review_log(
+                    self.triage_dir(), "validator_verdict", sha(current.read_bytes()),
+                    "2026-12-14T00:00:00Z", tool="validate-triage.py", code_commit=None,
+                    verdict=verdict, findings_sha256="0" * 64, findings=[])
+                self.set_spec(lambda unit: unit.update(rationale=f"Reconsidered the {verdict} findings."))
+                code, [summary] = self.run_wrapper("ok", "--revise", f"{self.UNIT}={cause['seq']}")
+                self.assertEqual(code, 0, summary)
 
     def test_a_hand_written_payload_is_not_revised_by_a_spec(self) -> None:
         folder = self.triage_dir()
