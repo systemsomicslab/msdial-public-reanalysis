@@ -12,6 +12,11 @@ source of the Methods text. Three principles carry it.
 3. **LLM variability is measured, not assumed away.** A model run is not bit reproducible, so the triage
    itself is re-derived on a stratified sample and on the eval set, and agreement is reported.
 
+From skill 1.7.0, a kept mzXML is a conversion source, never a direct MS-DIAL input. The campaign converter writes
+mzML with source/output provenance, and the unchanged CONV-1 run gate checks it. Packed mzXML is unpacked first;
+mzData remains unsupported. Only one encoding per sample is kept. `format_choice` concerns competing readable
+encodings, not conversion alone. This does not grant download, conversion or execution approval.
+
 ## 1. Division of labour
 
 | Who | Decides | Recorded as |
@@ -330,7 +335,7 @@ launched the agent (`scripts/run-triage-agent.py`), from the harness's own trans
     {"role": "metadata_text", "path": "inputs/AN004552.mwtab.txt", "sha256": "...", "bytes": 0,
      "source_url": "https://www.metabolomicsworkbench.org/rest/study/analysis_id/AN004552/mwtab/txt"}
   ],
-  "skill": {"name": "msdial-unit-triage", "version": "1.6.0", "path": ".claude/skills/msdial-unit-triage/SKILL.md",
+  "skill": {"name": "msdial-unit-triage", "version": "1.7.0", "path": ".claude/skills/msdial-unit-triage/SKILL.md",
             "sha256": "...", "repo_commit": "<40 hex>"},
   "wrapper": {"path": "scripts/run-triage-agent.py", "sha256": "...", "repo_commit": "<40 hex, or null>"},
   "prompt": {"template_path": "prompts/unit-triage-task.v2.md", "template_sha256": "...",
@@ -357,7 +362,7 @@ launched the agent (`scripts/run-triage-agent.py`), from the harness's own trans
                "script": {"path": "scripts/triage-digest.py", "version": "1.1.0", "sha256": "...",
                           "repo_commit": "<40 hex>"}},
     "context": {"decided_at": "<finished_at>", "model": "claude-opus-5-5", "agent": "claude-code",
-                "skill_version": "1.6.0", "purpose": null}
+                "skill_version": "1.7.0", "purpose": null}
   }
 }
 ```
