@@ -13,7 +13,7 @@ allowed-tools:
 
 # MS-DIAL unit triage
 
-Skill version: **1.8.0**.
+Skill version: **1.9.0**.
 
 For a read-Unknown header with confirmed MS2, never silently infer its execution type. Follow
 [person-decided acquisition](../../../docs/person-decided-acquisition.md): raise `acquisition_unresolved`
@@ -66,7 +66,11 @@ manifest digest that carries it. Never describe it as decided, accepted or confi
   accession and `technical_settings`; the rows are in `samples.json` beside it. The sidecar paths a handoff names
   point outside the session: never read them. The validator refuses a triage that cites the Class (`T-CLASS`).
 - **Before download means before download.** The archive evidence is the member listing read from the zip central
-  directory. A listing written after an extraction is not pre-download evidence: say so in `evidence_sources`.
+  directory. A listing written after an approved extraction may instead be offered by the wrapper from the read-only
+  download store: name `download_store` and its post-download origin in `evidence_sources`; never call it a remote
+  pre-download listing. Both describe names, sizes and content keys only, never acquisition. A blank CRC means
+  uncomputed/unknown, not a content match; `crc32_source: computed` identifies a key computed from deposited bytes.
+  A listing question stays a person's question: discovery alone never authorizes dropping it in a revision.
 - What you know beyond the skill, the prompt and the inputs is not evidence. No absolute path, user name or e-mail
   address in a spec: it is released byte for byte. Private libraries play no part in triage.
 

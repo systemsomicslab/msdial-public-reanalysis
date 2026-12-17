@@ -802,6 +802,26 @@ def read_listing(path: Path) -> list[ListedMember]:
         return out
 
 
+def check_listing_agreement(report: "Report", paths: Iterable[Path]) -> None:
+    """Overlapping bound/remote/store rows must agree, including non-raw nested containers."""
+    seen: dict[tuple[str, str], tuple[int, str, str]] = {}
+    for path in paths:
+        with Path(path).open(encoding="utf-8-sig", newline="") as handle:
+            for row in csv.DictReader(handle, delimiter="\t"):
+                if row.get("type", "file") not in ("file", ""):
+                    continue
+                archive, member = row.get("archive") or "", row.get("path") or ""
+                if not member:
+                    continue
+                key = (archive.casefold(), _norm_path(member).casefold())
+                value = (int(row.get("size") or 0), str(row.get("crc32") or row.get("crc") or "").upper())
+                if key in seen and seen[key][:2] != value:
+                    report.add("error", "T-RECORD", None,
+                        f"listings {seen[key][2]} and {Path(path).name} disagree on {archive}:{member} size or CRC32")
+                else:
+                    seen[key] = (*value, Path(path).name)
+
+
 @dataclass
 class CatalogUnit:
     unit_id: str
@@ -2264,6 +2284,8 @@ def validate(
     if bundle is None:
         bundle = ReleaseBundle.find(triage_dir)
     given = None if listing_files is None else {sha256_bytes(Path(p).read_bytes()): Path(p) for p in listing_files}
+    if given is not None:
+        check_listing_agreement(report, given.values())
     provenance = Provenance(CodeSource(code_root), bundle, None if given is None else set(given))
     triages: dict[str, dict[str, Any]] = {}
     files = current_triage_files(triage_dir)
