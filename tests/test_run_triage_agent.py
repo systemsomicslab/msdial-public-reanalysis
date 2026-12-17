@@ -627,6 +627,65 @@ class RobustnessTests(WrapperCase):
 class RevisionTests(WrapperCase):
     UNIT = "AN004454"
 
+    def derived_header_revision(self, *, revised=False, corrupt_resolution=False, change_source=False):
+        from test_header_facts import fixture
+        from test_header_event_derivation import derived_event, FIELD
+        self.assertEqual(self.run_wrapper("ok")[0], 0)
+        folder = self.triage_dir()
+        ancestor = sha((folder / f"{self.UNIT}.json").read_bytes())
+        if revised:
+            entry = curated.append_review_log(folder, "person_answer", ancestor, rta.now(), by="Synthetic Reviewer",
+                question_code="synthetic", answer="Synthetic first revision.", channel="test")
+            self.set_spec(lambda unit: unit.update(rationale="Synthetic first revision."))
+            self.assertEqual(self.run_wrapper("ok", "--revise", f"{self.UNIT}={entry['seq']}")[0], 0)
+        ledger, _, source = fixture(self.tmp / "derived-headers", decision=ancestor)
+        derived, binding, resolution = derived_event(ledger, self.UNIT, ancestor)
+        current = curated.payload_path(folder, self.UNIT)
+        entry = curated.append_review_log(folder, "person_answer", sha(current.read_bytes()), rta.now(),
+            by="Synthetic Reviewer", question_code="triage_header_disagreement", answer="Synthetic child answer.",
+            channel="test", header_event=binding)
+        # Populate synthetic evidence independently of the answer CLI so the old wrapper itself is probed.
+        log = folder / curated.REVIEW_LOG
+        lines = log.read_bytes().splitlines()
+        last = json.loads(lines[-1])
+        last[FIELD] = {**resolution, "sha256": "0" * 64} if corrupt_resolution else resolution
+        lines[-1] = curated.canonical(last)
+        log.write_bytes(b"\n".join(lines) + b"\n")
+        before = (ledger.read_bytes(), derived.read_bytes(), source.read_bytes())
+        self.set_spec(lambda unit: unit.update(rationale="Synthetic resolved child evidence."))
+        original = rta.run_session
+        def changed(*args, **kwargs):
+            result = original(*args, **kwargs)
+            derived.write_bytes(derived.read_bytes() + b" ")
+            return result
+        with mock.patch.object(rta, "run_session", side_effect=changed) if change_source else contextlib.nullcontext():
+            code, [summary] = self.run_wrapper("ok", "--revise", f"{self.UNIT}={entry['seq']}", "--header-ledger", str(ledger))
+        if corrupt_resolution or change_source:
+            self.assertEqual(code, 3, summary)
+            message = "derived header payload changed" if change_source else "differs from the person's recorded resolution"
+            self.assertIn(message, str(summary))
+            self.assertFalse((folder / f"{self.UNIT}.r1.json").exists())
+            return
+        self.assertEqual(code, 0, summary)
+        number = 2 if revised else 1
+        header = json.loads((folder / f"inputs/{self.UNIT}/r{number}/header.json").read_bytes())
+        self.assertEqual(header[FIELD], resolution)
+        self.assertEqual(header["header_event"], binding)
+        self.assertEqual((ledger.read_bytes(), derived.read_bytes(), source.read_bytes()), before)
+        self.assertEqual(vt.read_review_log(folder)[1], [])
+
+    def test_polarity_child_header_is_bound_into_revision(self):
+        self.derived_header_revision()
+
+    def test_polarity_child_header_uses_parent_after_one_revision(self):
+        self.derived_header_revision(revised=True)
+
+    def test_polarity_child_header_refuses_changed_answer_resolution(self):
+        self.derived_header_revision(corrupt_resolution=True)
+
+    def test_polarity_child_header_refuses_source_changed_during_revision(self):
+        self.derived_header_revision(change_source=True)
+
     def header_cause(self, *, decision=None, names=None):
         from test_header_facts import fixture
         from header_evidence import QUESTION

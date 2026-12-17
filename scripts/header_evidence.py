@@ -18,6 +18,7 @@ from typing import Any
 from collections.abc import Iterable
 
 QUESTION = "triage_header_disagreement"
+DERIVATION_FIELD = "header_event_derivation"
 _KEY_SEPARATORS = "-_.@+"
 
 
@@ -74,6 +75,43 @@ def read_event(ledger: Path, seq: int, unit: str) -> tuple[dict[str, Any], dict[
     if problem:
         raise ValueError(problem)
     return binding, event, detail
+
+
+def resolve_event_lineage(ledger: Path, event: dict[str, Any], detail: dict[str, Any],
+                          unit: str, lineage: Iterable[str]) -> dict[str, str] | None:
+    """Resolve direct ancestry or one hash-bound polarity split in this ledger's own handoffs."""
+    ancestors = set(lineage)
+    digest = detail.get("triage_sha256")
+    if isinstance(digest, str) and digest in ancestors:
+        return None
+    reason = "header event triage_sha256 is not in the payload's lineage"
+    key = detail.get("analysis_unit_key")
+    base_unit = unit.split("@", 1)[0]
+    if (not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@+-]*", key)
+            or not key_of_unit(key.split("@", 1)[0], base_unit)
+            or key.split("@", 1)[0] != str(event.get("unit_key") or "").split("@", 1)[0]):
+        raise ValueError(reason + "; no matching derived analysis_unit_key")
+    campaign = Path(ledger).resolve().parent
+    folder = campaign / "handoffs" / key
+    matches = []
+    for path in sorted(folder.glob("*.polarity-split.json")):
+        # Do not follow a handoff/file alias to another unit or campaign.
+        if path.resolve() != path or not path.is_file():
+            raise ValueError(reason + "; derived payload is outside its recorded campaign handoffs")
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() == digest:
+            matches.append((path, data))
+    if len(matches) != 1:
+        raise ValueError(reason + "; expected exactly one matching polarity-split payload in this campaign's handoffs")
+    path, data = matches[0]
+    payload = json.loads(data.decode("utf-8-sig"))
+    origin = payload.get("derived_from") if isinstance(payload, dict) else None
+    if (not isinstance(origin, dict) or origin.get("kind") != "polarity_split"
+            or payload.get("unit_id") != base_unit
+            or not isinstance(origin.get("triage_sha256"), str) or origin["triage_sha256"] not in ancestors):
+        raise ValueError(reason + "; polarity-split payload does not derive from this unit's lineage")
+    return {"kind": "polarity_split", "sha256": digest,
+            "relative_path": path.relative_to(campaign).as_posix(), "triage_sha256": origin["triage_sha256"]}
 
 
 def header_facts(ledger: Path, binding: dict[str, Any], unit: str,

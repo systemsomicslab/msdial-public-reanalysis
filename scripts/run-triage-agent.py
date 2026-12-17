@@ -1791,6 +1791,7 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
     offered: dict[str, Offered] = {}
     base_record: dict[str, Any] | None = None
     header_sources: list[tuple[Path, str]] = []
+    derivation_sources: list[tuple[Path, str]] = []
     for unit, seq in sorted(options.revise.items()):
         path = curated.payload_path(triage_dir, unit)
         if path is None:
@@ -1830,7 +1831,7 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
         folder = inputs_dir / unit / f"r{number}"
         header = None
         if cause.get("kind") == "person_answer" and cause.get("header_event") is not None:
-            from header_evidence import binding_problem, header_facts, read_event
+            from header_evidence import DERIVATION_FIELD, binding_problem, header_facts, read_event, resolve_event_lineage
             binding = cause["header_event"]
             problem = binding_problem(binding)
             if problem:
@@ -1858,20 +1859,27 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
             refusals = []
             for ledger in options.header_ledgers:
                 try:
-                    actual, _, detail = read_event(ledger, binding["seq"], unit)
+                    actual, event, detail = read_event(ledger, binding["seq"], unit)
                     if actual != binding:
                         raise ValueError("header event changed since the person's answer")
-                    if detail.get("triage_sha256") not in lineage:
-                        raise ValueError("header event triage_sha256 is not in the payload's lineage")
-                    candidates.append(header_facts(ledger, binding, unit, expected,
-                                                   redact_terms=operator_terms(options.redact_terms)))
+                    resolved = resolve_event_lineage(ledger, event, detail, unit, lineage)
+                    if cause.get(DERIVATION_FIELD) != resolved:
+                        raise ValueError("header event derivation differs from the person's recorded resolution")
+                    facts = header_facts(ledger, binding, unit, expected,
+                                         redact_terms=operator_terms(options.redact_terms))
+                    candidates.append((facts, resolved, Path(ledger).resolve().parent))
                 except (OSError, ValueError) as error:
                     refusals.append(str(error))
                     summary["notes"].append(f"header input refused: {error}")
             if len(candidates) != 1:
                 raise WrapperError("header_event needs exactly one matching --header-ledger with unchanged event and preflight: "
                                    + ("; ".join(refusals) or f"{len(candidates)} matching ledgers"))
-            header, source, fingerprint = candidates[0]
+            (header, source, fingerprint), resolved, ledger_directory = candidates[0]
+            if resolved is not None:
+                document = json.loads(header)
+                document[DERIVATION_FIELD] = resolved
+                header = json.dumps(document, ensure_ascii=False).encode("utf-8")
+                derivation_sources.append((ledger_directory / resolved["relative_path"], resolved["sha256"]))
             header = portable_header(header, Scrubber.for_session(session_root, operator_terms(options.redact_terms)))
             header_sources.append((source, fingerprint))
         if folder.exists():
@@ -1936,6 +1944,9 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
     for source, fingerprint in header_sources:
         if not source.is_file() or sha256_bytes(source.read_bytes()) != fingerprint:
             raise WrapperError("preflight changed during the revision; nothing is accepted")
+    for source, fingerprint in derivation_sources:
+        if source.resolve() != source or not source.is_file() or sha256_bytes(source.read_bytes()) != fingerprint:
+            raise WrapperError("derived header payload changed during the revision; nothing is accepted")
     expanded = expand_session(session, result, code_dir, inputs_dir, spec_name, purpose, ports.code, summary,
                               revise=frozenset(units), current=current)
     if expanded is None:
