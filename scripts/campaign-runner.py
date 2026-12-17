@@ -788,9 +788,11 @@ def command_verify_env(args: argparse.Namespace) -> int:
     # applies its disposition, and the cleanup that takes it. The authorized discard and the split-parent
     # release (plan item 14) have fallbacks, and are reported only.
     capabilities = report["interactive"]
+    required_capabilities = ["classify_preflight", "preflight_authorization", "disposition_hold", "authorized_cleanup"]
+    if (environment.campaign["pins"].get("interactive") or {}).get("person_decided_acquisition") is True:
+        required_capabilities.append("person_decided_acquisition")
     report["missing_capabilities"] = [
-        name for name in ("classify_preflight", "preflight_authorization", "disposition_hold", "authorized_cleanup")
-        if not capabilities.get(name)
+        name for name in required_capabilities if not capabilities.get(name)
     ]
     _print(report)
     blocking = report["pin_differences"] or report["missing_capabilities"]

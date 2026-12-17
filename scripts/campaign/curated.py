@@ -85,6 +85,8 @@ REVIEW_LOG_KINDS = {
     "digest_approval": ("manifest_digest", "approval_id", "by"),
 }
 
+REVIEW_LOG_OPTIONAL_FIELDS = {"person_answer": ("header_event", "acquisition_acceptance")}
+
 # The kinds of campaign event that make up the decision ledger, and the standing of what each records
 # (docs/llm-assisted-curation.md; the integration contract's B6). An event's detail carries its own standing.
 SOURCE_FACT, MODEL_INFERENCE, DETERMINISTIC_CHECK, ACCEPTED_DECISION, PERSON_ANSWER = (
@@ -1024,7 +1026,13 @@ def unit_entries(
     rows = catalog_rows(catalog, unit_id)
     kept = kept_items(triage)
     dropped = list(triage.get("excluded_rows") or [])
+    from .person_acquisition import REQUEST_FIELD, request_for_members, resolve_triage_request
+    try:
+        person_request = resolve_triage_request(triage, sha256_bytes(raw), accession_dir)
+    except (ValueError, OSError, KeyError, StopIteration) as error:
+        return [], TRIAGE_NOT_PASS, f"Person acquisition evidence does not bind: {error}"
     base = {
+        **({REQUEST_FIELD: person_request} if person_request is not None else {}),
         "schema": str(triage["schema"]),
         "triage_path": str(payload.resolve()),
         "triage_relative_path": (str(split["relative_path"]) if split is not None
@@ -1069,6 +1077,8 @@ def unit_entries(
             "child": child,
             "curated_selection": {
                 **base,
+                **({REQUEST_FIELD: request_for_members(person_request, [str(r["member_path"]) for r in mine])}
+                   if person_request is not None and child is not None else {}),
                 # The contract's name for the same value, read by Interactive's campaign check (A2).
                 "sha256": base["triage_sha256"],
                 "child_key": None if child is None else str(child.get("child_key")),
@@ -1307,9 +1317,6 @@ def read_reopen(path: Path) -> dict[str, dict[str, Any]]:
 
 
 # ---- the review log ------------------------------------------------------------------------------------------------
-
-REVIEW_LOG_OPTIONAL_FIELDS = {"person_answer": ("header_event", "acquisition_acceptance")}
-
 
 def append_review_log(accession_dir: Path, kind: str, decision_id: str | None, at: str, **fields: Any) -> dict[str, Any]:
     """Append one entry to the accession's review-log.jsonl: seq, at, kind, decision_id and prev_sha256 (sha256 of the

@@ -253,7 +253,7 @@ class InteractiveContractTests(unittest.TestCase):
         self.assertEqual(set(capabilities), {
             "version", "classify_preflight", "preflight_authorization", "disposition_hold", "authorized_cleanup",
             "authorized_discard", "release_disposition_hold", "split_parent_release", "cancel_job", "lease_uses_store",
-            "pre_claim_downloads", "wiff_fallback",
+            "pre_claim_downloads", "person_decided_acquisition", "wiff_fallback",
         })
         # What the runner cannot run without, since Interactive 0.5.17 (verify-env refuses otherwise).
         for name in ("cancel_job", "classify_preflight", "preflight_authorization", "disposition_hold", "authorized_cleanup"):

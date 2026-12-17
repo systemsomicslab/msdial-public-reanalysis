@@ -369,7 +369,8 @@ class PinReader:
         catalog_root = self.catalog_root or Path(msdial_repository_catalog.__file__).resolve().parents[2]
         return {
             "interactive": {"version": msdial_app.__version__, **git_state(interactive_root),
-                            "lease_uses_store": lease_uses_store(), "pre_claim_downloads": pre_claims_downloads()},
+                            "lease_uses_store": lease_uses_store(), "pre_claim_downloads": pre_claims_downloads(),
+                            "person_decided_acquisition": person_decided_acquisition()},
             "catalog": {"version": getattr(msdial_repository_catalog, "__version__", ""), **git_state(catalog_root)},
             "gate": git_state(self.gate_root),
         }
@@ -430,6 +431,14 @@ def pre_claims_downloads(module: Any = None) -> bool:
     if module is None:
         from msdial_app import repository_reanalysis as module
     return callable(getattr(module, "pre_claim_downloads", None))
+
+
+def person_decided_acquisition(module: Any = None) -> bool:
+    """Whether the pinned code applies a frozen person request, independently of its release number."""
+    if module is None:
+        from msdial_app import repository_reanalysis as module
+    return (getattr(module, "PERSON_DECIDED_ACQUISITION_CAPABILITY", None)
+            == "campaign_person_decided_acquisition")
 
 
 def default_extractor_path(interactive_root: str | Path) -> Path:
@@ -502,6 +511,7 @@ class InteractivePort:
             "cancel_job": hasattr(self.tools, "msdial_cancel_job"),
             "lease_uses_store": lease_uses_store(self.tools),
             "pre_claim_downloads": pre_claims_downloads(self.rr),
+            "person_decided_acquisition": person_decided_acquisition(self.rr),
             # 0.5.55: a DDA .wiff2 unit whose Console job failed switches to the .wiff beside them (2026-10-31).
             "wiff_fallback": hasattr(self.tools, "msdial_switch_repository_unit_to_wiff"),
         }
