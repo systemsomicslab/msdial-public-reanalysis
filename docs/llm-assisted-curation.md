@@ -1531,6 +1531,13 @@ To build:
 - canonical output hashes at finalisation and `output-checksums.tsv` in the release bundle;
 - in Interactive, `parameter_file.canonical_sha256` and projection v2 (next free patch versions).
 
+Expander 1.5.0 accepts closed nested download-store listings. Rows marked `expanded_archive` are containers,
+not analysis inputs; every depth-2 member must name an explicit depth-1 parent (and likewise at further depths).
+An existing remote outer listing remains bound unchanged. The wrapper may add a store listing for its unopened
+inner archives once, and T-RECORD compares shared paths, sizes and CRC32 values. A closed archive containing only
+`.metdb` files still supplies no supported raw input. This changes neither Interactive extraction nor its
+conservative listed/nested path-length limits, and does not settle acquisition or a person's open questions.
+
 Future work:
 - direct answers to `triage_header_disagreement` taken by a runner request (accept the header, accept the
   triage, exclude the file), in Interactive's reconciliation and execution gate and in the runner; today only a

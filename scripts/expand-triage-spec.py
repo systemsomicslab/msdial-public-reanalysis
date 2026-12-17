@@ -53,7 +53,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-EXPANDER_VERSION = "1.4.0"
+EXPANDER_VERSION = "1.5.0"
 SPEC_SCHEMA_ID = "msdial-unit-triage-spec.v1"
 PAYLOAD_SCHEMA_ID = "msdial-unit-triage.v2"
 SKILL_NAME = "msdial-unit-triage"
@@ -200,7 +200,9 @@ def _read_listing_bytes(data: bytes) -> list[Any]:
             continue
         out.append(vt.ListedMember(archive=row.get(fields["archive"]) if "archive" in fields else None,
                                    path=vt._norm_path(row[fields["path"]]), size=int(row[fields["size"]] or 0),  # noqa: SLF001
-                                   crc32=(row[crc_field] or "").upper()))
+                                   crc32=(row[crc_field] or "").upper(),
+                                   depth=int(row.get(fields.get("depth", "")) or 1),
+                                   disposition=str(row.get(fields.get("disposition", "")) or "")))
     return out
 
 
@@ -210,10 +212,12 @@ class Listing:
     """The raw-like members by key (vendor folders collapsed, case folded), as the validator keys them."""
 
     def __init__(self, listed: list[Any]):
-        self.resolver = vt.Resolver(m.path for m in listed)
+        self.resolver = vt.Resolver(m.path for m in listed if m.disposition != "expanded_archive")
         self.keys = sorted(self.resolver.members)
         self.archive: dict[str, str | None] = {}
         for m in listed:
+            if m.disposition == "expanded_archive":
+                continue
             key = vt.member_key(m.path)
             if key in self.resolver.members:
                 self.archive.setdefault(key, m.archive)
@@ -623,6 +627,10 @@ class Expander:
     def expand(self) -> dict[str, bytes]:
         self.schema = json.loads((self.code_root / "schemas" / f"{SPEC_SCHEMA_ID}.json").read_text(encoding="utf-8"))
         for problem in vt.schema_errors(self.spec, self.schema, self.schema)[:FINDINGS_SHOWN]:
+            self.find("X-SCHEMA", problem)
+        if self.findings:
+            return {}
+        for problem in vt.nested_listing_problems(self.inputs.listed):
             self.find("X-SCHEMA", problem)
         if self.findings:
             return {}
