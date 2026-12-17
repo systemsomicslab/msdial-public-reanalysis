@@ -304,6 +304,8 @@ _DRIVE_PATH = re.compile(r"(?<![A-Za-z0-9])[A-Za-z]:" + _SEP + r"(?:[^\\/\r\n\t\
 _UNC_PATH = re.compile(r"(?<![A-Za-z0-9:])(?:\\\\\\\\|\\\\)[A-Za-z0-9._$-]+(?:" + _SEP + r"[^\\/\s\"'<>|*?:,;)\]}]+)+")
 # A POSIX home or user profile path (/home/<name>/..., /Users/<name>/...), which the release check refuses as well.
 _PROFILE_PATH = re.compile(r"(?<![A-Za-z0-9._~-])/(?:home|Users)/[^/\s\"'<>|*?:,;)\]}]+(?:/[^/\s\"'<>|*?:,;)\]}]*)*")
+_POSIX_PATH = re.compile(r"(?<!\S)/(?!/)[^\s\"'<>|*?:,;]+")
+_FILE_PATH = re.compile(r"file:/+[^\r\n,;\"<>]+", re.IGNORECASE)
 
 
 def _term_kept(term: str) -> bool:
@@ -349,9 +351,11 @@ class Scrubber:
         for prefix, relative in self.roots:
             out = re.sub(re.escape(prefix) + r"(?=" + _SEP + r"|\b|$)", lambda _m, r=relative: r, out,
                          flags=re.IGNORECASE)
+        out = _FILE_PATH.sub(lambda m: "<external>/" + _basename(m.group(0)), out)
         out = _DRIVE_PATH.sub(lambda m: "<external>/" + _basename(m.group(0)), out)
         out = _UNC_PATH.sub(lambda m: "<external>/" + _basename(m.group(0)), out)
-        return _PROFILE_PATH.sub(lambda m: "<external>/" + _basename(m.group(0)), out)
+        out = _PROFILE_PATH.sub(lambda m: "<external>/" + _basename(m.group(0)), out)
+        return _POSIX_PATH.sub(lambda m: "<external>/" + _basename(m.group(0)), out)
 
     def found(self, value: str) -> list[str]:
         """What `value` holds that a released file must not: an absolute path, an e-mail address, a secret, an operator's
@@ -387,6 +391,31 @@ class Scrubber:
         if isinstance(value, (list, tuple)):
             return [self.value(item) for item in value]
         return value
+
+
+def portable_header(data: bytes, scrub: Scrubber) -> bytes:
+    """Scrub prose, not validated identities; refuse conflicting identities instead of rewriting them."""
+    from header_evidence import safe_relative_identity
+    document = json.loads(data)
+    identities = []
+    for item in document["files"]:
+        event = item["event"]
+        identity = {key: event.pop(key) for key in ("file", "member_path") if key in event}
+        for value in identity.values():
+            if not safe_relative_identity(value):
+                raise WrapperError("header identity is not a safe relative member path")
+            # Validated member identities may resemble account names or email addresses.
+            # They are source keys, not prose; never redact them into different keys.
+            if "a secret" in Scrubber([], []).found(value):
+                raise WrapperError("header identity has a privacy conflict; refusing without redaction")
+        identities.append(identity)
+    document = scrub.value(document)
+    problems = scrub.found(json.dumps(document, ensure_ascii=False))
+    if problems:
+        raise WrapperError("header.json privacy refusal: " + ", ".join(problems))
+    for item, identity in zip(document["files"], identities):
+        item["event"].update(identity)
+    return (json.dumps(document, indent=1, ensure_ascii=False) + "\n").encode("utf-8")
 
 
 def _basename(path: str) -> str:
@@ -640,6 +669,7 @@ def release_safe_text(data: bytes) -> tuple[bytes | None, dict[str, str]]:
     out = _PROFILE_PATH.sub(lambda m: "<external>/" + _basename(m.group(0)),
                             _UNC_PATH.sub(lambda m: "<external>/" + _basename(m.group(0)),
                                           _DRIVE_PATH.sub(lambda m: "<external>/" + _basename(m.group(0)), text)))
+    out = _POSIX_PATH.sub(lambda m: "<external>/" + _basename(m.group(0)), out)
     released = out.encode("utf-8")
     if curated._holds_absolute_path(released):  # noqa: SLF001
         return None, {}
@@ -1445,6 +1475,7 @@ class Options:
     redact_terms: list[str]
     revise: dict[str, int] = field(default_factory=dict)  # unit id -> the review log seq that causes its revision
     effort: str | None = None
+    header_ledgers: list[Path] = field(default_factory=list)
 
 
 def existing_payloads(triage_dir: Path) -> list[str]:
@@ -1759,6 +1790,7 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
     plan: list[dict[str, Any]] = []
     offered: dict[str, Offered] = {}
     base_record: dict[str, Any] | None = None
+    header_sources: list[tuple[Path, str]] = []
     for unit, seq in sorted(options.revise.items()):
         path = curated.payload_path(triage_dir, unit)
         if path is None:
@@ -1796,6 +1828,52 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
         if (triage_dir / f"{unit}.r{number}.json").exists():
             raise WrapperError(f"{unit}.r{number}.json exists already")
         folder = inputs_dir / unit / f"r{number}"
+        header = None
+        if cause.get("kind") == "person_answer" and cause.get("header_event") is not None:
+            from header_evidence import binding_problem, header_facts, read_event
+            binding = cause["header_event"]
+            problem = binding_problem(binding)
+            if problem:
+                raise WrapperError(problem)
+            prior_header = folder / "header.json"
+            expected = None
+            if prior_header.is_file():
+                try:
+                    prior = json.loads(prior_header.read_bytes())
+                    if not isinstance(prior, dict):
+                        raise ValueError("expected a header object")
+                    problem = binding_problem(prior.get("header_event"))
+                    if problem:
+                        raise ValueError(problem)
+                    digest = prior.get("preflight_sha256")
+                    if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+                        raise ValueError("missing or invalid preflight_sha256")
+                    if prior.get("header_event") == binding:
+                        expected = digest
+                    else:
+                        summary["notes"].append("prior header binding differs; its preflight hash is not reused")
+                except (OSError, ValueError) as error:
+                    raise WrapperError(f"prior header.json is corrupt or unreadable: {error}") from error
+            candidates = []
+            refusals = []
+            for ledger in options.header_ledgers:
+                try:
+                    actual, _, detail = read_event(ledger, binding["seq"], unit)
+                    if actual != binding:
+                        raise ValueError("header event changed since the person's answer")
+                    if detail.get("triage_sha256") not in lineage:
+                        raise ValueError("header event triage_sha256 is not in the payload's lineage")
+                    candidates.append(header_facts(ledger, binding, unit, expected,
+                                                   redact_terms=operator_terms(options.redact_terms)))
+                except (OSError, ValueError) as error:
+                    refusals.append(str(error))
+                    summary["notes"].append(f"header input refused: {error}")
+            if len(candidates) != 1:
+                raise WrapperError("header_event needs exactly one matching --header-ledger with unchanged event and preflight: "
+                                   + ("; ".join(refusals) or f"{len(candidates)} matching ledgers"))
+            header, source, fingerprint = candidates[0]
+            header = portable_header(header, Scrubber.for_session(session_root, operator_terms(options.redact_terms)))
+            header_sources.append((source, fingerprint))
         if folder.exists():
             aside = long_path(options.session_root) / accession / f"superseded-{unit}-r{number}-{stamp}"
             aside.parent.mkdir(parents=True, exist_ok=True)
@@ -1808,6 +1886,10 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
                 raise WrapperError(f"{path.name}'s record binds {bound}, which is not there as it was bound")
             offered.setdefault(bound, Offered(bound, "digest" if item.get("role") == "triage_digest" else "bound", None, {}))
         folder.mkdir(parents=True)
+        if header is not None:
+            (folder / "header.json").write_bytes(header)
+            facts = Offered(f"inputs/{unit}/r{number}/header.json", "raw_header_facts", unit, {})
+            offered[facts.path] = facts
         (folder / "previous.json").write_bytes(data)
         (folder / "cause.json").write_bytes(cause_line + b"\n")
         prior = Offered(f"inputs/{unit}/r{number}/previous.json", "prior_decision", unit,
@@ -1851,6 +1933,9 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
     result = run_session(session, prompt, {spec_name: SPEC_KEY}, accession, stamp, options, ports, summary)
     if result is None:
         return summary
+    for source, fingerprint in header_sources:
+        if not source.is_file() or sha256_bytes(source.read_bytes()) != fingerprint:
+            raise WrapperError("preflight changed during the revision; nothing is accepted")
     expanded = expand_session(session, result, code_dir, inputs_dir, spec_name, purpose, ports.code, summary,
                               revise=frozenset(units), current=current)
     if expanded is None:
@@ -1879,7 +1964,8 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
                 _input_entry(p["entry"], "review_entry", triage_dir, p["entry"].provenance["source"]),
                 _input_entry(prior_spec, "prior_decision", triage_dir, prior_spec.provenance["source"])]
         named = {item["path"] for item in own}
-        own += [_input_entry(item, "other", triage_dir, item.provenance.get("source") or None)
+        own += [_input_entry(item, "raw_header_facts" if item.kind == "raw_header_facts" else "other",
+                             triage_dir, item.provenance.get("source") or None)
                 for path, item in offered.items() if path not in named]
         calls, call_files = stored_calls(result.transcript, f"inputs/{unit}/r{number}/calls")
         record = build_record(unit_id=unit, accession=accession, payload_name=f"{unit}.r{number}.json", data=data,
@@ -1989,6 +2075,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
                         help="revise this unit of the one accession named, because of this review-log entry (a "
                              "person_answer or an error/hold validator_verdict about its current payload; a passing "
                              "verdict cannot cause a revision); repeatable")
+    parser.add_argument("--header-ledger", type=Path, action="append", default=[],
+                        help="read-only source ledger for a header_event cause; repeatable, never offered to the session")
     parser.add_argument("--dry-run", action="store_true", help="prepare the inputs, the prompt and the session; do not "
                                                                  "launch the model")
     parser.add_argument("--max-parallel", type=int, default=1)
@@ -2023,7 +2111,7 @@ def main(argv: list[str] | None = None, *, ports: Ports | None = None) -> int:
     options = Options(campaign_dir=args.campaign_dir, session_root=args.session_root or args.campaign_dir / "triage-sessions",
                       dry_run=args.dry_run, model=args.model, timeout=args.timeout,
                       analysis_purpose=args.analysis_purpose, redact_terms=list(args.redact_term), revise=revise,
-                      effort=args.effort)
+                      effort=args.effort, header_ledgers=args.header_ledger)
     try:
         ports = ports or default_ports(args)
         if not options.dry_run and ports.harness is None:

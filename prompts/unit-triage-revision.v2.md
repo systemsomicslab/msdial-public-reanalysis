@@ -1,6 +1,6 @@
 <!--
 unit-triage-revision.v2: the task prompt scripts/run-triage-agent.py --revise renders for one revision session under
-skill 1.3.0 (docs/llm-assisted-curation.md sections 2.4 and 6). A revision rewrites the accession's spec as
+skill 1.4.0 (docs/llm-assisted-curation.md sections 2.4 and 6). A revision rewrites the accession's spec as
 <accession>.spec.r<N>.json because of review-log entries (a person's answer, or a validator verdict) about named units;
 code expands it, and only the named units' payloads may change (X-SCOPE). The skill states the procedure; this prompt
 states only the accession, the units, their causes, the directories and the boundaries.
@@ -45,6 +45,13 @@ Everything you may read is in `{{input_dir}}`: `digest.md`, the files the curren
 and each revised unit's `r<N>/previous.json` and `r<N>/cause.json`. Never follow the paths a `handoff.json` names.
 Nothing else is evidence. A read outside `{{input_dir}}`, `{{output_dir}}`, the skill and the schema refuses the whole
 session.
+
+When offered, each unit's `r<N>/header.json` holds bound `raw_header_facts`. Read all offered units' files, including
+both units' facts for a QC pairing. Cite them as `raw_header` evidence in `phase: post_preflight`. Method Unknown is
+not absence of MS2: read `hasMs1` and `hasMs2`. These facts do not widen the person's answer or the MS1-only policy.
+An answer to `triage_header_disagreement` does not settle `folder_header_disagreement` or `ms1_only`:
+each needs its own separate person answer. One cause still revises once; do not spend a header cause to clear them.
+When a study has two polarity-child events, obtain two answers and make two revisions, one per event.
 
 The analysis purpose (context only; `null` means none was stated):
 {{analysis_purpose}}

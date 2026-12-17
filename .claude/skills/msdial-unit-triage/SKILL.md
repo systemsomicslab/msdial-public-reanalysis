@@ -13,7 +13,7 @@ allowed-tools:
 
 # MS-DIAL unit triage
 
-Skill version: **1.3.0**.
+Skill version: **1.4.0**.
 
 ## Why this exists
 
@@ -53,6 +53,11 @@ manifest digest that carries it. Never describe it as decided, accepted or confi
   address in a spec: it is released byte for byte. Private libraries play no part in triage.
 
 ## Inputs
+
+- In a header-disagreement revision, each revised unit may have `r<N>/header.json`, bound as `raw_header_facts`.
+  Read every offered unit's facts, including both units when pairing QC files within one accession. Cite these as
+  `raw_header` evidence only in `phase: post_preflight`. They preserve method evidence and MS1/MS2 presence, not a
+  person's decision. Follow the person's answer only as worded; do not widen the MS1-only policy.
 
 - `digest.md`: **read it first.** It is a view of the other inputs, built by code: the units and their declared
   settings, one table of every row (row index per unit, varying Catalog attributes, mwTab factors that differ from the

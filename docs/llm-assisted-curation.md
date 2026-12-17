@@ -305,7 +305,7 @@ launched the agent (`scripts/run-triage-agent.py`), from the harness's own trans
     {"role": "metadata_text", "path": "inputs/AN004552.mwtab.txt", "sha256": "...", "bytes": 0,
      "source_url": "https://www.metabolomicsworkbench.org/rest/study/analysis_id/AN004552/mwtab/txt"}
   ],
-  "skill": {"name": "msdial-unit-triage", "version": "1.3.0", "path": ".claude/skills/msdial-unit-triage/SKILL.md",
+  "skill": {"name": "msdial-unit-triage", "version": "1.4.0", "path": ".claude/skills/msdial-unit-triage/SKILL.md",
             "sha256": "...", "repo_commit": "<40 hex>"},
   "wrapper": {"path": "scripts/run-triage-agent.py", "sha256": "...", "repo_commit": "<40 hex, or null>"},
   "prompt": {"template_path": "prompts/unit-triage-task.v2.md", "template_sha256": "...",
@@ -1442,6 +1442,26 @@ Built:
   (additions to both schemas); `declared_technical_disputed` informational; the mixing test per child;
   `expand-triage-spec.py` 1.1.0; `triage-digest.py` 1.1.0 (MS-level words and method folders); the plan's
   `triage_unit_excluded`.
+
+Built with skill 1.4.0: a `person_answer` with an optional `header_event` can revise a header disagreement. Supply its source with
+`run-triage-agent.py --header-ledger <ledger.sqlite>` (repeatable). The wrapper opens the ledger read-only, verifies
+the complete event-row fingerprint, reads the unit workspace's preflight and offers sanitized
+`inputs/<unit>/r<N>/header.json` as `raw_header_facts`, bound byte for byte in every revised unit's record. The file
+records the preflight SHA-256; missing or changed sources refuse acceptance. Both units' facts are offered and bound
+when several units are revised together. Cite them as `raw_header` only in `post_preflight`.
+
+Conservative defaults: an answer to `triage_header_disagreement` does not settle `folder_header_disagreement`
+(T-HEADER) or `ms1_only`. Each needs a separate person answer; header facts do not authorize clearing either flag.
+A revision that tries may fail T-HEADER after its cause is spent. The single-cause model is unchanged: one cause
+revises once. Each stage4b held study has two polarity-child events (747/754, 923/926, 998/1001), so its route requires
+two answers and two revisions, one per event. A prior retry header pins the preflight hash only if its `header_event`
+matches the current binding; corrupt prior headers and changed bound preflights refuse with a reason.
+
+The wrapper independently requires the event's `triage_sha256` to belong to the payload's revision lineage.
+Validated relative `file` and `member_path` identities are preserved verbatim, including `@` and account-name
+words; they are source keys, not operator attribution. Absolute or traversal identities refuse. Header prose is
+scrubbed and checked with `Scrubber.found()` before writing; an identity containing a secret refuses explicitly
+instead of silently changing the key. These checks do not authorize a real person answer or campaign operation.
 
 To build:
 - the pilot replay of the token diet (no download): ST002747, ST002798 and ST002283 triaged again into a new pilot
