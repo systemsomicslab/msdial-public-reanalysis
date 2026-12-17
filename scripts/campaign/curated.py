@@ -85,7 +85,7 @@ REVIEW_LOG_KINDS = {
     "digest_approval": ("manifest_digest", "approval_id", "by"),
 }
 
-REVIEW_LOG_OPTIONAL_FIELDS = {"person_answer": ("header_event", "acquisition_acceptance")}
+REVIEW_LOG_OPTIONAL_FIELDS = {"person_answer": ("header_event", "header_event_derivation", "acquisition_acceptance")}
 
 # The kinds of campaign event that make up the decision ledger, and the standing of what each records
 # (docs/llm-assisted-curation.md; the integration contract's B6). An event's detail carries its own standing.

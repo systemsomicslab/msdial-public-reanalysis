@@ -423,7 +423,7 @@ class ImplementationsAgree(unittest.TestCase):
                        and any(isinstance(target, ast.Name) and target.id == "REVIEW_LOG_OPTIONAL_FIELDS"
                                for target in node.targets)]
         self.assertEqual(1, len(definitions))
-        self.assertEqual({"person_answer": ("header_event", "acquisition_acceptance")},
+        self.assertEqual({"person_answer": ("header_event", "header_event_derivation", "acquisition_acceptance")},
                          ast.literal_eval(definitions[0].value))
 
 

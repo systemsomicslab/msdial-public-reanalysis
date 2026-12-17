@@ -34,7 +34,7 @@ class HeaderAnswerTests(unittest.TestCase):
         self.assertEqual(curated.REVIEW_LOG_KINDS["person_answer"],
                          ("by", "question_code", "answer", "channel"))
         self.assertEqual(curated.REVIEW_LOG_OPTIONAL_FIELDS,
-                         {"person_answer": ("header_event", "acquisition_acceptance")})
+                         {"person_answer": ("header_event", "header_event_derivation", "acquisition_acceptance")})
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

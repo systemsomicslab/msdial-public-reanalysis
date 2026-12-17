@@ -50,7 +50,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 from campaign import curated  # noqa: E402
-from header_evidence import QUESTION, read_event  # noqa: E402
+from header_evidence import DERIVATION_FIELD, QUESTION, read_event, resolve_event_lineage  # noqa: E402
 
 _SPEC = importlib.util.spec_from_file_location("validate_triage_for_answers", SCRIPTS / "validate-triage.py")
 assert _SPEC and _SPEC.loader
@@ -123,6 +123,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"invalid person question: {error}; nothing was recorded", file=sys.stderr)
         return 2
     header_event = None
+    header_derivation = None
     if args.ledger is not None or args.header_event is not None:
         if args.ledger is None or args.header_event is None or args.question_code not in (None, QUESTION):
             print("--ledger and --header-event are used together, for triage_header_disagreement only", file=sys.stderr)
@@ -139,8 +140,8 @@ def main(argv: list[str] | None = None) -> int:
                     record = json.loads(record_path.read_bytes())
                     if isinstance(record, dict):
                         supersedes[hashlib.sha256(path.read_bytes()).hexdigest()] = record.get("supersedes")
-            if _detail.get("triage_sha256") not in validator.lineage(decision_id, supersedes, log):
-                raise ValueError("header event triage_sha256 is not in the payload's lineage")
+            header_derivation = resolve_event_lineage(args.ledger, _event, _detail,
+                str(payload.get("unit_id") or args.unit), validator.lineage(decision_id, supersedes, log))
         except (OSError, ValueError) as error:
             print(str(error), file=sys.stderr)
             return 2
@@ -149,6 +150,8 @@ def main(argv: list[str] | None = None) -> int:
              "status": payload.get("status") if isinstance(payload, dict) else None, "questions": asked}
     if header_event is not None:
         shown["header_event"] = header_event
+    if header_derivation is not None:
+        shown[DERIVATION_FIELD] = header_derivation
     if not args.by:
         if args.answer or (args.question_code and header_event is None) or args.accept_unit or args.reject_all_shown:
             print("an answer is recorded only with --by naming the person who gave it; nothing was recorded",
@@ -194,6 +197,7 @@ def main(argv: list[str] | None = None) -> int:
                                       datetime.now().astimezone().isoformat(timespec="seconds"),
                                       by=str(args.by).strip(), question_code=args.question_code, answer=args.answer,
                                       channel=CHANNEL, **({"header_event": header_event} if header_event is not None else {}),
+                                      **({DERIVATION_FIELD: header_derivation} if header_derivation is not None else {}),
                                       **({ACCEPTANCE_FIELD: acceptance} if acceptance is not None else {}))
     print(json.dumps(entry, indent=1, ensure_ascii=False) if args.json else
           f"recorded review log entry {entry['seq']}: {args.question_code} on {payload_path.name}")

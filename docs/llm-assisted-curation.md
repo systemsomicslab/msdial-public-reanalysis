@@ -279,7 +279,19 @@ reason `triage_header_disagreement`, for the payload's unit or one of its child 
 `--by` and `--answer`, the appended answer also binds `header_event = {campaign_id, seq, sha256}`. The sha256 is of
 the complete `campaign_event` row encoded as sorted-key, compact UTF-8 JSON (`ensure_ascii=False`), so it can be
 recomputed; no private ledger path is recorded. The event's `triage_sha256` must identify this payload or one in
-its revision lineage, not merely a matching unit key. Every other code still requires a question the payload raises.
+its revision lineage, not merely a matching unit key. A polarity-split derived payload may bridge this check only
+when its bytes match the event hash, its `unit_id` and the event's `analysis_unit_key` match this unit, and its
+`derived_from.kind` is `polarity_split` with `derived_from.triage_sha256` in that same lineage. It must be found in
+the named ledger's own `handoffs/<analysis_unit_key>/*.polarity-split.json`; another campaign, missing/ambiguous
+files, a different kind or a hash mismatch cannot supply it. Direct triage bindings are unchanged.
+
+For this derived case, listing and recording expose `header_event_derivation` next to the unchanged event binding:
+`{kind: "polarity_split", sha256, relative_path, triage_sha256}`. The path is relative to the ledger's campaign
+directory, never its private absolute location. A revision independently resolves the same derivation, compares it
+with the answer record and includes it in `header.json`. It rechecks the source bytes before accepting the revision.
+One unit-level answer may be recorded once per positive/negative child event, each naming its own event. This does
+not waive the person's answer, the review-log chain, single-use causes or acquisition acceptance/rejection rules.
+Every other code still requires a question the payload raises.
 
 **Read-Unknown acquisition (B2, 2026-12-11).** The default remains exclusion as
 `acquisition_unresolved`. From skill 1.5.0, the per-file decision follows the flow below.
@@ -462,7 +474,7 @@ files before and at the approval, and the answers people give about them. Each e
 | kind | fields | written by |
 |---|---|---|
 | `validator_verdict` | `tool` (`validate-triage.py`), `code_commit`, `verdict` (pass, hold, error), `findings_sha256`, `findings` (check, level, message) | `validate-triage.py --emit-selection`, which `run-triage-agent.py` runs after every session it commits |
-| `person_answer` | `by` (name or the initials the person agreed to publish), `question_code`, `answer` (verbatim), `channel` (`conversation`); optional `header_event` (`{campaign_id, seq, sha256}`) and `acquisition_acceptance` (required for acquisition questions only: exact displayed unit mapping, question hash, acceptance/rejection and mapping SHA-256) | before the plan, `scripts/record-person-answer.py` (section 2.2); after it, the runner, from a `skip`, `retry` or `release-held` request on a curated unit that carries `--question-code` and a named `--by`. Either way the answer is that person's words, verbatim, as they gave them in the conversation (the rule of `scripts/record-reading.py`) |
+| `person_answer` | `by` (name or the initials the person agreed to publish), `question_code`, `answer` (verbatim), `channel` (`conversation`); optional `header_event` (`{campaign_id, seq, sha256}`), `header_event_derivation` (resolved polarity-split hash, campaign-relative path and source triage hash), and `acquisition_acceptance` (required for acquisition questions only: exact displayed unit mapping, question hash, acceptance/rejection and mapping SHA-256) | before the plan, `scripts/record-person-answer.py` (section 2.2); after it, the runner, from a `skip`, `retry` or `release-held` request on a curated unit that carries `--question-code` and a named `--by`. Either way the answer is that person's words, verbatim, as they gave them in the conversation (the rule of `scripts/record-reading.py`) |
 | `revision` | `supersedes`, `new_decision_id`, `cause` (`{kind, seq}` of a `person_answer`, a ledger `header_reconciliation` or a `validator_verdict`) | `run-triage-agent.py --revise <unit_id>=<seq>`, after it commits the revised payload and its record; never the agent |
 | `digest_approval` | `manifest_digest`, `approval_id`, `by` (copied from the ledger's `manifest_approved`) | `campaign-runner.py approve`, one entry per decision the approved manifest covers (the children of one triage share it) |
 

@@ -36,7 +36,7 @@ class CapabilityTests(unittest.TestCase):
         from campaign import curated
 
         self.assertEqual(("by", "question_code", "answer", "channel"), curated.REVIEW_LOG_KINDS["person_answer"])
-        self.assertEqual({"header_event", "acquisition_acceptance"},
+        self.assertEqual({"header_event", "header_event_derivation", "acquisition_acceptance"},
                          set(curated.REVIEW_LOG_OPTIONAL_FIELDS["person_answer"]))
 
     @unittest.skipUnless(contract.AVAILABLE, "Interactive and Catalog test modules are unavailable")
