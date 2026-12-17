@@ -1308,6 +1308,9 @@ def read_reopen(path: Path) -> dict[str, dict[str, Any]]:
 
 # ---- the review log ------------------------------------------------------------------------------------------------
 
+REVIEW_LOG_OPTIONAL_FIELDS = {"person_answer": ("header_event", "acquisition_acceptance")}
+
+
 def append_review_log(accession_dir: Path, kind: str, decision_id: str | None, at: str, **fields: Any) -> dict[str, Any]:
     """Append one entry to the accession's review-log.jsonl: seq, at, kind, decision_id and prev_sha256 (sha256 of the
     previous line's bytes, null for the first), with the kind's fields. Never rewrites a line.
@@ -1317,7 +1320,7 @@ def append_review_log(accession_dir: Path, kind: str, decision_id: str | None, a
     allowed = REVIEW_LOG_KINDS.get(kind)
     if allowed is None:
         raise TriageError(f"{kind} is not a review log kind ({', '.join(REVIEW_LOG_KINDS)}).")
-    extra = sorted(set(fields) - set(allowed))
+    extra = sorted(set(fields) - set(allowed) - set(REVIEW_LOG_OPTIONAL_FIELDS.get(kind, ())))
     if extra:
         raise TriageError(f"a {kind} entry carries {', '.join(allowed)}, not {', '.join(extra)}.")
     if kind == "person_answer" and not (str(fields.get("by") or "").strip() and str(fields.get("question_code") or "").strip()):

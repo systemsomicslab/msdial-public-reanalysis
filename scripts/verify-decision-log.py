@@ -52,6 +52,7 @@ if str(SCRIPTS) not in sys.path:
     sys.path.insert(0, str(SCRIPTS))
 
 from campaign import curated  # noqa: E402
+from header_evidence import binding_problem, key_of_unit as _key_of_unit  # noqa: E402
 
 
 def _load(name: str, file_name: str) -> Any:
@@ -69,7 +70,6 @@ redaction = curated.redaction_check()
 TOOL = "verify-decision-log.py"
 REVIEW_LOG_CAUSES = ("person_answer", "validator_verdict")
 LEDGER_CAUSES = ("header_reconciliation",)
-_KEY_SEPARATORS = "-_.@+"
 
 
 def sha256_bytes(data: bytes) -> str:
@@ -199,10 +199,15 @@ def check_review_log(report: Report, accession: Accession, ledger: list[dict[str
             report.add("error", "L-ENTRY", where, f"line {index} is of kind {kind!r}, which the review log does not keep "
                        f"({', '.join(curated.REVIEW_LOG_KINDS)})", index)
             continue
-        extra = sorted(set(entry) - {"seq", "at", "kind", "decision_id", "prev_sha256"} - set(fields))
+        extra = sorted(set(entry) - {"seq", "at", "kind", "decision_id", "prev_sha256"} - set(fields)
+                       - set(curated.REVIEW_LOG_OPTIONAL_FIELDS.get(kind, ())))
         if extra:
             report.add("error", "L-ENTRY", where, f"line {index} ({kind}) carries {', '.join(extra)}, outside its kind's "
                        f"fields ({', '.join(fields)})", index)
+        if kind == "person_answer" and "header_event" in entry:
+            problem = binding_problem(entry["header_event"])
+            if problem or entry.get("question_code") != "triage_header_disagreement":
+                report.add("error", "L-ENTRY", where, problem or "header_event answers triage_header_disagreement only", index)
         named = {"decision_id": entry.get("decision_id")}
         if kind == "revision":
             named.update({"supersedes": entry.get("supersedes"), "new_decision_id": entry.get("new_decision_id")})
@@ -221,11 +226,6 @@ def _unit_of(accession: Accession, decision_id: Any) -> str | None:
         return None
     path, value = found
     return str((value or {}).get("unit_id") or validator.triage_file_unit(path))
-
-
-def _key_of_unit(key: Any, unit: str | None) -> bool:
-    key = str(key or "")
-    return bool(unit) and (key == unit or (key.startswith(unit) and key[len(unit):len(unit) + 1] in tuple(_KEY_SEPARATORS)))
 
 
 def _check_cause(report: Report, accession: Accession, where: str, index: int, entry: Mapping[str, Any],
