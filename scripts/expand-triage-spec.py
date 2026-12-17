@@ -53,7 +53,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-EXPANDER_VERSION = "1.2.0"
+EXPANDER_VERSION = "1.3.0"
 SPEC_SCHEMA_ID = "msdial-unit-triage-spec.v1"
 PAYLOAD_SCHEMA_ID = "msdial-unit-triage.v2"
 SKILL_NAME = "msdial-unit-triage"
@@ -490,6 +490,7 @@ class Rule:
     heterogeneous: str | None = None
     member_path: str | None = None  # an exception's named member
     is_exception: bool = False
+    group_id: str | None = None
 
 
 @dataclass
@@ -577,7 +578,7 @@ class Expander:
                 self.find("X-SCHEMA", f"exception {e['id']}: member_path is for a row exception")
             exceptions[e["id"]] = Rule(e["id"], applies, disposition, file or None, evidence, e["confidence"], e["rationale"],
                                        base.within if base else (), base.exact_only if base else False, None,
-                                       e.get("member_path"), True)
+                                       e.get("member_path"), True, base.id if base else None)
         return groups, raw_groups, exceptions
 
     def _check_regexes(self, match: Mapping[str, Any], where: str) -> None:
@@ -681,6 +682,8 @@ class Expander:
                         continue
                     rule = matched[0]
                 hits[rule.id] += 1
+                if rule.group_id is not None:
+                    hits[rule.group_id] += 1
                 items.append(Item(unit, rule, view, None))
             rows[unit] = items
         for unit, shown in uncovered.items():
@@ -749,6 +752,8 @@ class Expander:
                     continue
                 rule = matched[0]
             hits[rule.id] += 1
+            if rule.group_id is not None:
+                hits[rule.group_id] += 1
             members.append(Item(None, rule, None, key))
         if loose:
             self.find("X-UNCOVERED-MEMBER", f"{len(loose)} raw-like member(s) no row resolves to and no member group covers: "
@@ -927,6 +932,9 @@ class Expander:
 
         def note(rule_id: str, kind: str, value: Any) -> None:
             by_rule.setdefault(rule_id, {"rows": [], "paths": [], "kept_paths": []})[kind].append(value)
+            rule = self.exceptions.get(rule_id)
+            if rule is not None and rule.group_id is not None:
+                by_rule.setdefault(rule.group_id, {"rows": [], "paths": [], "kept_paths": []})[kind].append(value)
 
         for item in sorted(rows, key=lambda i: i.view.index if i.view else 0):
             view = item.view
