@@ -533,8 +533,13 @@ file run a POS process and a NEG process separately." With `plan --triage-dir ..
 `--download-only-held`), a unit whose payload waits for a person on `polarity_switching` alone (status
 `needs_person`, every question `polarity_switching`, no other blocking flag, no children, unit ion mode `switching`,
 every row left out for the question naming its member: `validate-triage.py` `polarity_split_refusal`) becomes two
-run units, `<unit_id>-pos` and `<unit_id>-neg`, in its download group, both with the unit's Class. Each runs on a
-child payload `derive_polarity_split` makes of the parent, deterministically: the rows left out for polarity switching
+run units, `<unit_id>-pos` and `<unit_id>-neg`, in its download group, both with the unit's Class.
+
+The same decision reaches an older `out_of_scope` parent only when polarity switching is its sole cause: no
+out-of-scope row/member or GC, targeted, DI or imaging flag. Such a child records `derived_from.parent_status`
+as `out_of_scope`; existing `needs_person` derivations remain byte-identical. Other questions still refuse.
+
+Each runs on a child payload `derive_polarity_split` makes of the parent, deterministically: the rows left out for polarity switching
 are kept (each file's own ion mode stays `switching`), status `ready`, `needs_person` empty,
 `unit_technical.ion_mode` the child's, `polarity_split` `{ion_mode, reason, parent_unit_id, sibling_ion_mode}` (the
 contract Interactive reads) and `derived_from` (the parent's relative path, sha256 and record sha256, and the
