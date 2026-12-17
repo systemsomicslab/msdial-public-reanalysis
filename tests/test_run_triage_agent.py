@@ -284,7 +284,7 @@ class SessionTests(WrapperCase):
             self.assertEqual(derivation["expander"]["sha256"], sha(self.code.files[rta.EXPANDER_PATH]))
             self.assertEqual(derivation["digest"]["path"], "inputs/digest.md")
             self.assertEqual(derivation["context"], {"decided_at": record["finished_at"], "model": "fake-model-1",
-                                                     "agent": "claude-code", "skill_version": "1.3.0", "purpose": None})
+                                                     "agent": "claude-code", "skill_version": "1.5.0", "purpose": None})
             document = json.loads(payload.read_bytes())
             self.assertEqual((document["decided_at"], document["derivation"]["spec_sha256"]),
                              (record["finished_at"], sha(spec.read_bytes())))
@@ -627,6 +627,161 @@ class RobustnessTests(WrapperCase):
 class RevisionTests(WrapperCase):
     UNIT = "AN004454"
 
+    def header_cause(self, *, decision=None, names=None):
+        from test_header_facts import fixture
+        from header_evidence import QUESTION
+        folder = self.triage_dir()
+        current = sha((folder / f"{self.UNIT}.json").read_bytes())
+        ledger, binding, source = fixture(self.tmp / "headers", decision=decision or current, names=names)
+        entry = curated.append_review_log(folder, "person_answer", current, rta.now(), by="Synthetic Reviewer",
+                                         question_code=QUESTION, answer="Clarify rationale.", channel="test", header_event=binding)
+        return ledger, source, ("--revise", f"{self.UNIT}={entry['seq']}", "--header-ledger", str(ledger))
+
+    def test_header_wrapper_preserves_eight_identities_and_per_file_ms2(self):
+        from test_header_facts import IDENTITIES
+        self.assertEqual(self.run_wrapper("ok")[0], 0)
+        ledger, source, args = self.header_cause(names=IDENTITIES)
+        before = (ledger.read_bytes(), source.read_bytes())
+        self.set_spec(lambda unit: unit.update(rationale="Clarified per synthetic answer."))
+        with mock.patch.dict(os.environ, {"USERNAME": "Hiroshi", "USER": "admin"}):
+            code, [summary] = self.run_wrapper("ok", *args, "--redact-term", "Hiroshi", "--redact-term", "admin")
+        self.assertEqual(code, 0, summary)
+        folder = self.triage_dir()
+        record = json.loads((folder / f"{self.UNIT}.r1.record.json").read_bytes())
+        [bound] = [i for i in record["inputs"] if i["role"] == "raw_header_facts"]
+        data = (folder / bound["path"]).read_bytes()
+        self.assertEqual(bound["sha256"], sha(data))
+        files = json.loads(data)["files"]
+        self.assertEqual([f["event"]["file"] for f in files], IDENTITIES)
+        self.assertEqual([f["event"]["member_path"] for f in files], IDENTITIES)
+        self.assertEqual([f["acquisition"]["hasMs2"]["value"] for f in files], [bool(i % 2) for i in range(8)])
+        self.assertEqual((ledger.read_bytes(), source.read_bytes()), before)
+
+    def test_header_wrapper_independently_refuses_non_lineage_event(self):
+        self.assertEqual(self.run_wrapper("ok")[0], 0)
+        _, _, args = self.header_cause(decision="0" * 64)
+        code, [summary] = self.run_wrapper("ok", *args, "--dry-run")
+        self.assertEqual(code, 3, summary)
+        self.assertIn("triage_sha256 is not in the payload's lineage", str(summary))
+        self.assertEqual(list(self.triage_dir().rglob("header.json")), [])
+
+    def test_header_wrapper_refuses_unhandled_path_without_writing_header(self):
+        self.assertEqual(self.run_wrapper("ok")[0], 0)
+        _, source, args = self.header_cause()
+        records = json.loads(source.read_bytes())
+        records[0]["acquisition"]["method"]["evidence"] = 'path="/Documents and Settings/Private/data/x.raw"'
+        source.write_text(json.dumps(records))
+        code, [summary] = self.run_wrapper("ok", *args, "--dry-run")
+        self.assertEqual(code, 3, summary)
+        self.assertIn("header.json privacy refusal", str(summary))
+        self.assertEqual(list(self.triage_dir().rglob("header.json")), [])
+
+    def test_header_wrapper_refuses_identity_privacy_conflict_without_redaction(self):
+        self.assertEqual(self.run_wrapper("ok")[0], 0)
+        _, _, args = self.header_cause(names=["sk-ant-api03-ABCDEFGHIJKLMN/QC.mzML"])
+        code, [summary] = self.run_wrapper("ok", *args, "--dry-run")
+        self.assertEqual(code, 3, summary)
+        self.assertIn("identity has a privacy conflict", str(summary))
+        self.assertEqual(list(self.triage_dir().rglob("header.json")), [])
+
+    def test_header_facts_are_offered_bound_and_one_changed_byte_fails(self):
+        from test_header_facts import fixture
+        from header_evidence import QUESTION
+        self.assertEqual(self.run_wrapper("ok")[0], 0)
+        folder = self.triage_dir()
+        decision = sha((folder / f"{self.UNIT}.json").read_bytes())
+        ledger, binding, preflight = fixture(self.tmp / "headers", decision=decision)
+        entry = curated.append_review_log(folder, "person_answer", decision, rta.now(), by="Synthetic Reviewer",
+                                         question_code=QUESTION, answer="Clarify only this rationale.",
+                                         channel="test", header_event=binding)
+        self.set_spec(lambda unit: unit.update(rationale="Clarified as the person's answer requests."))
+        code, [summary] = self.run_wrapper("ok", "--revise", f"{self.UNIT}={entry['seq']}",
+                                          "--header-ledger", str(ledger))
+        self.assertEqual(code, 0, summary)
+        record = json.loads((folder / f"{self.UNIT}.r1.record.json").read_bytes())
+        [bound] = [i for i in record["inputs"] if i["role"] == "raw_header_facts"]
+        header = folder / bound["path"]
+        self.assertEqual(bound["sha256"], sha(header.read_bytes()))
+        self.assertEqual(self.validate().verdict, "pass")
+        header.write_bytes(header.read_bytes() + b" ")
+        self.assertTrue(any(f.check == "T-RECORD" and f.level == "error" for f in self.validate().findings))
+
+    def test_two_units_share_all_header_facts_and_retry_refuses_changed_preflight(self):
+        from test_header_facts import fixture
+        from header_evidence import QUESTION
+        self.assertEqual(self.run_wrapper("ok")[0], 0)
+        folder = self.triage_dir()
+        arguments = []
+        sources = []
+        for seq, unit in enumerate((self.UNIT, "AN004455"), 1):
+            ledger, binding, source = fixture(self.tmp / "headers", unit, seq,
+                                              decision=sha((folder / f"{unit}.json").read_bytes()))
+            sources.append(source)
+            entry = curated.append_review_log(folder, "person_answer", sha((folder / f"{unit}.json").read_bytes()),
+                rta.now(), by="Synthetic Reviewer", question_code=QUESTION, answer="Clarify rationale.",
+                channel="test", header_event=binding)
+            arguments += ["--revise", f"{unit}={entry['seq']}"]
+        arguments += ["--header-ledger", str(ledger)]
+        code, [summary] = self.run_wrapper("ok", *arguments, "--dry-run")
+        self.assertEqual(code, 0, summary)
+        for unit in (self.UNIT, "AN004455"):
+            self.assertTrue((folder / f"inputs/{unit}/r1/header.json").is_file())
+        specs = json.loads(self.specs.read_bytes())
+        for unit in (self.UNIT, "AN004455"):
+            specs["ST002747"]["units"][unit]["rationale"] = "Clarified per the person's answer."
+        self.specs.write_text(json.dumps(specs))
+        sources[0].write_bytes(sources[0].read_bytes() + b" ")
+        code, [summary] = self.run_wrapper("ok", *arguments)
+        self.assertEqual(code, 3, summary)
+        self.assertFalse((folder / f"{self.UNIT}.r1.json").exists())
+        sources[0].write_bytes(sources[0].read_bytes()[:-1])
+        code, [summary] = self.run_wrapper("ok", *arguments)
+        self.assertEqual(code, 0, summary)
+        for unit in (self.UNIT, "AN004455"):
+            record = json.loads((folder / f"{unit}.r1.record.json").read_bytes())
+            self.assertEqual(len([i for i in record["inputs"] if i["role"] == "raw_header_facts"]), 2)
+        self.assertEqual(self.validate().verdict, "pass")
+
+    def test_no_header_cause_offers_no_header_facts(self):
+        self.assertEqual(self.run_wrapper("ok")[0], 0)
+        folder = self.triage_dir()
+        entry = curated.append_review_log(folder, "person_answer", sha((folder / f"{self.UNIT}.json").read_bytes()),
+                                         rta.now(), by="Synthetic Reviewer", question_code="synthetic",
+                                         answer="Clarify rationale.", channel="test")
+        self.set_spec(lambda unit: unit.update(rationale="Clarified rationale."))
+        code, [summary] = self.run_wrapper("ok", "--revise", f"{self.UNIT}={entry['seq']}")
+        self.assertEqual(code, 0, summary)
+        self.assertEqual(list(folder.rglob("header.json")), [])
+
+    def test_retry_header_binding_and_corruption_are_checked(self):
+        from test_header_facts import fixture
+        from header_evidence import QUESTION
+        self.assertEqual(self.run_wrapper("ok")[0], 0)
+        folder = self.triage_dir()
+        ledger, binding, source = fixture(self.tmp / "headers", decision=sha((folder / f"{self.UNIT}.json").read_bytes()))
+        entry = curated.append_review_log(folder, "person_answer", sha((folder / f"{self.UNIT}.json").read_bytes()),
+            rta.now(), by="Synthetic Reviewer", question_code=QUESTION, answer="Clarify rationale.",
+            channel="test", header_event=binding)
+        args = ("--revise", f"{self.UNIT}={entry['seq']}", "--header-ledger", str(ledger), "--dry-run")
+        self.assertEqual(self.run_wrapper("ok", *args)[0], 0)
+        header = folder / f"inputs/{self.UNIT}/r1/header.json"
+        valid = header.read_bytes()
+        for corrupt in (b"{", b"[]", b"{}", json.dumps({"header_event": binding}).encode()):
+            header.write_bytes(corrupt)
+            code, [summary] = self.run_wrapper("ok", *args)
+            self.assertEqual(code, 3, summary)
+            self.assertIn("prior header.json is corrupt", str(summary))
+        prior = json.loads(valid)
+        prior["header_event"]["seq"] += 1
+        prior["preflight_sha256"] = "0" * 64
+        header.write_text(json.dumps(prior))
+        code, [summary] = self.run_wrapper("ok", *args)
+        self.assertEqual(code, 0, summary)
+        source.write_bytes(source.read_bytes() + b" ")
+        code, [summary] = self.run_wrapper("ok", *args)
+        self.assertEqual(code, 3, summary)
+        self.assertIn("preflight changed", str(summary))
+
     def set_spec(self, change) -> None:
         specs = json.loads(self.specs.read_text(encoding="utf-8"))
         change(specs["ST002747"]["units"][self.UNIT])
@@ -767,6 +922,18 @@ class RevisionTests(WrapperCase):
 
 
 class PartTests(unittest.TestCase):
+    def test_profile_paths_after_punctuation_and_general_posix_paths(self):
+        scrub = rta.Scrubber.for_session(Path("C:/synthetic-session"), ())
+        for text in ('"/Users/jsmith/data/x.raw"', "cannot open '/home/jane/x.raw'",
+                     "(/Users/jane/x.raw)", "--out=/home/jane/x", "path:/home/jane/x",
+                     "[/Users/jane/x]", 'text {"path":"/home/jane/x.raw"}',
+                     "/private/data/x.raw", "cannot open /opt/data/x.raw"):
+            with self.subTest(text=text):
+                released = scrub.text(text)
+                self.assertNotEqual(released, text)
+                self.assertEqual(scrub.found(released), [])
+                self.assertIn("<external>/", released)
+
     def test_scrubber(self) -> None:
         session = Path("C:/campaign/triage-sessions/ST1/s1") if os.name == "nt" else Path("/campaign/triage-sessions/ST1/s1")
         scrub = rta.Scrubber.for_session(session, ["Jane Roe", "Roe"])
@@ -865,7 +1032,7 @@ class PartTests(unittest.TestCase):
     def test_the_wrapper_reads_the_skills_allowed_tools(self) -> None:
         code = rta.CodeSnapshot("c" * 40, (ROOT / rta.SKILL_PATH).read_bytes(), b"")
         self.assertEqual(code.allowed_tools, ALLOWED)
-        self.assertEqual(code.skill_version, "1.3.0")
+        self.assertEqual(code.skill_version, "1.5.0")
 
 
 if __name__ == "__main__":

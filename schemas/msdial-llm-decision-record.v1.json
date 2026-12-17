@@ -183,6 +183,7 @@
             "repository_page",
             "prior_decision",
             "review_entry",
+            "raw_header_facts",
             "triage_digest",
             "other"
           ]
