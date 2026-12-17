@@ -277,6 +277,12 @@ def polarity_split_rows(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
         item.get("reason") == POLARITY_SPLIT_REASON or (item.get("reason") == "needs_person" and item.get("row_index") in asked))]
 
 
+def polarity_split_members(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Members held specifically for polarity switching; other person-held members remain refused."""
+    return [dict(item) for item in payload.get("excluded_members") or []
+            if isinstance(item, Mapping) and item.get("reason") == POLARITY_SPLIT_REASON]
+
+
 def _polarity_hold_refusal(payload: Mapping[str, Any] | None) -> str:
     """Why a payload is not held on polarity switching alone (every condition of the split but the unit ion mode), or
     ""."""
@@ -307,8 +313,15 @@ def _polarity_hold_refusal(payload: Mapping[str, Any] | None) -> str:
         if out_of_scope_flags:
             return "out-of-scope flags: " + ", ".join(sorted(out_of_scope_flags))
     taken = polarity_split_rows(payload)
-    if not taken:
-        return "no row is left out for polarity switching"
+    held_members = polarity_split_members(payload)
+    if not taken and not any(item.get("file") for item in held_members):
+        return "no row or described member is left out for polarity switching"
+    schema = load_schema(SCHEMA_V2_ID)
+    for member in held_members:
+        if not isinstance(member.get("member_path"), str) or not member["member_path"].strip():
+            return "a polarity-held member names no archive member"
+        if "file" in member and schema_errors(member["file"], schema["$defs"]["polarity_file"], schema):
+            return "a polarity-held member has invalid file fields"
     unresolved = [item.get("row_index") for item in taken if not item.get("member_path")]
     if unresolved:
         return f"{len(unresolved)} row(s) left out for polarity switching name no archive member"
@@ -318,9 +331,9 @@ def _polarity_hold_refusal(payload: Mapping[str, Any] | None) -> str:
     if held:
         return f"{len(held)} row(s) are held for a person on another question"
     members = [item for item in payload.get("excluded_members") or [] if isinstance(item, Mapping)
-               and item.get("reason") in (POLARITY_SPLIT_REASON, "needs_person")]
+               and item.get("reason") == "needs_person"]
     if members:
-        return f"{len(members)} archive member(s) are left out for polarity switching or a person"
+        return f"{len(members)} archive member(s) are left out for a person on another question"
     return ""
 
 
@@ -335,7 +348,8 @@ def _unit_polarity(payload: Mapping[str, Any]) -> str | None:
 
 
 def _split_members(payload: Mapping[str, Any]) -> frozenset[str]:
-    return frozenset(str(item.get("member_path")) for item in polarity_split_rows(payload) if item.get("member_path"))
+    return frozenset(str(item.get("member_path")) for item in [*polarity_split_rows(payload), *polarity_split_members(payload)]
+                     if item.get("member_path"))
 
 
 def polarity_partner(payload: Mapping[str, Any], accession: Mapping[str, Any] | None) -> tuple[str | None, str]:
@@ -452,6 +466,26 @@ def derive_polarity_split(
         kept.append(row)
     out["rows"] = sorted([*out.get("rows", []), *kept], key=lambda row: row["row_index"])
     out["excluded_rows"] = [item for item in out.get("excluded_rows", []) if item.get("row_index") not in indices]
+    added = []
+    for item in polarity_split_members(payload):
+        if "file" not in item:
+            continue
+        member = {key: item[key] for key in ("member_path", "confidence", "rationale")}
+        if "archive" in item:
+            member["archive"] = item["archive"]
+        if item.get("rule_id"):
+            member["rule_id"] = item["rule_id"]
+        member.update(copy.deepcopy(item["file"]))
+        member["ion_mode"] = "switching"
+        added.append(member)
+    if added:
+        out["added_members"] = sorted([*out.get("added_members", []), *added], key=lambda item: item["member_path"])
+    described = {item["member_path"] for item in added}
+    for item in out.get("excluded_members", []):
+        if item.get("reason") == POLARITY_SPLIT_REASON and item.get("member_path") not in described:
+            item["polarity_derivation"] = "not_derived_missing_file_fields"
+    out["excluded_members"] = [item for item in out.get("excluded_members", [])
+                               if not (item.get("reason") == POLARITY_SPLIT_REASON and item.get("member_path") in described)]
     out["status"] = "ready"
     out["needs_person"] = []
     technical["ion_mode"] = ion_mode
@@ -2578,6 +2612,10 @@ def _check_unit(
     for item in t["excluded_rows"] + t.get("excluded_members", []):
         reason = item["reason"]
         what = f"row {item['row_index']} ({item['sample_id']}, {item['raw_file']})" if "row_index" in item else f"member {item['member_path']}"
+        if "file" in item and reason != POLARITY_SPLIT_REASON:
+            report.add("error", "T-EXCL", unit, f"{what} carries polarity-held file fields for another exclusion reason")
+        if "polarity_derivation" in item and (not t.get("polarity_split") or reason != POLARITY_SPLIT_REASON or "file" in item):
+            report.add("error", "T-EXCL", unit, f"{what} has an invalid not-derived polarity marker")
         if reason == "needs_person" and (status == "ready" or not t["needs_person"]):
             report.add("error", "T-EXCL", unit, f"{what} is excluded as needs_person, but the unit is {status} with {len(t['needs_person'])} question(s) for a person; ask the question or give the real reason")
         elif reason == "no_signal_abstained" and (status == "ready" or (status != "abstained" and "no_signal" not in questions)):

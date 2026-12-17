@@ -13,7 +13,7 @@ allowed-tools:
 
 # MS-DIAL unit triage
 
-Skill version: **1.7.0**.
+Skill version: **1.8.0**.
 
 For a read-Unknown header with confirmed MS2, never silently infer its execution type. Follow
 [person-decided acquisition](../../../docs/person-decided-acquisition.md): raise `acquisition_unresolved`
@@ -221,6 +221,12 @@ tokens, extensions or top folders is refused unless it states why (`heterogeneou
      and negative runs over the same files, or the 2026-11-20 decision one own-polarity run beside its partner.
      Older `out_of_scope` parents are eligible only when polarity switching is their sole cause. Other questions or
      out-of-scope files still refuse the derivation; the raw-header preflight still decides acquisition at run.
+     A member group held for `polarity_switching` may supply the same file fields and evidence as a kept group:
+     role, ion_mode `switching`, chromatography, acquisition_mode and basis. The expander records these as optional
+     `file` fields on the excluded member; deterministic derivation may then keep it at the child's polarity.
+     Do not invent those fields. An undescribed held member stays excluded and is marked not derived, while other
+     `needs_person` members still refuse. Added QC/blank members beside kept Catalog rows remain recorded, not admitted
+     by Interactive; added-members-only units can run their described QC/pool files under the existing rule.
    **Inclusion- or exclusion-list DDA is untargeted DDA and in scope** (AcquireX, inclusion-list-prioritised MS2,
    background exclusion lists, tDDA, HERMES): set `acquisition_mode` `DDA` and add the informational flag
    `targeted_dda` (`suspected` or `confirmed`, naming its groups) so reports can note the MS2-selection bias. Never
