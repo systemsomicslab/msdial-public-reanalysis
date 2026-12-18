@@ -330,7 +330,7 @@ launched the agent (`scripts/run-triage-agent.py`), from the harness's own trans
     {"role": "metadata_text", "path": "inputs/AN004552.mwtab.txt", "sha256": "...", "bytes": 0,
      "source_url": "https://www.metabolomicsworkbench.org/rest/study/analysis_id/AN004552/mwtab/txt"}
   ],
-  "skill": {"name": "msdial-unit-triage", "version": "1.5.0", "path": ".claude/skills/msdial-unit-triage/SKILL.md",
+  "skill": {"name": "msdial-unit-triage", "version": "1.6.0", "path": ".claude/skills/msdial-unit-triage/SKILL.md",
             "sha256": "...", "repo_commit": "<40 hex>"},
   "wrapper": {"path": "scripts/run-triage-agent.py", "sha256": "...", "repo_commit": "<40 hex, or null>"},
   "prompt": {"template_path": "prompts/unit-triage-task.v2.md", "template_sha256": "...",
@@ -357,7 +357,7 @@ launched the agent (`scripts/run-triage-agent.py`), from the harness's own trans
                "script": {"path": "scripts/triage-digest.py", "version": "1.1.0", "sha256": "...",
                           "repo_commit": "<40 hex>"}},
     "context": {"decided_at": "<finished_at>", "model": "claude-opus-5-5", "agent": "claude-code",
-                "skill_version": "1.5.0", "purpose": null}
+                "skill_version": "1.6.0", "purpose": null}
   }
 }
 ```
@@ -533,8 +533,13 @@ file run a POS process and a NEG process separately." With `plan --triage-dir ..
 `--download-only-held`), a unit whose payload waits for a person on `polarity_switching` alone (status
 `needs_person`, every question `polarity_switching`, no other blocking flag, no children, unit ion mode `switching`,
 every row left out for the question naming its member: `validate-triage.py` `polarity_split_refusal`) becomes two
-run units, `<unit_id>-pos` and `<unit_id>-neg`, in its download group, both with the unit's Class. Each runs on a
-child payload `derive_polarity_split` makes of the parent, deterministically: the rows left out for polarity switching
+run units, `<unit_id>-pos` and `<unit_id>-neg`, in its download group, both with the unit's Class.
+
+From skill 1.6.0, the same decision reaches an older `out_of_scope` parent only when polarity switching is its sole cause: no
+out-of-scope row/member or GC, targeted, DI or imaging flag. Such a child records `derived_from.parent_status`
+as `out_of_scope`; existing `needs_person` derivations remain byte-identical. Other questions still refuse.
+
+Each runs on a child payload `derive_polarity_split` makes of the parent, deterministically: the rows left out for polarity switching
 are kept (each file's own ion mode stays `switching`), status `ready`, `needs_person` empty,
 `unit_technical.ion_mode` the child's, `polarity_split` `{ion_mode, reason, parent_unit_id, sibling_ion_mode}` (the
 contract Interactive reads) and `derived_from` (the parent's relative path, sha256 and record sha256, and the

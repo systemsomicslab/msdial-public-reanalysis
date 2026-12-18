@@ -209,6 +209,7 @@
         "triage_relative_path": {"type": "string", "minLength": 1},
         "triage_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
         "triage_record_sha256": {"type": ["string", "null"]},
+        "parent_status": {"description": "Present only when an older parent was out_of_scope solely for polarity switching. Existing needs_person derivations are unchanged.", "const": "out_of_scope"},
         "decision": {
           "type": "object",
           "additionalProperties": false,

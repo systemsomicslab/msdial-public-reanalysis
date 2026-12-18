@@ -284,8 +284,8 @@ def _polarity_hold_refusal(payload: Mapping[str, Any] | None) -> str:
         return f"not a {SCHEMA_V2_ID} payload"
     if payload.get("polarity_split") is not None:
         return "a polarity-split child is not split again"
-    if payload.get("status") != "needs_person":
-        return f"status {payload.get('status')}, not needs_person"
+    if payload.get("status") not in ("needs_person", "out_of_scope"):
+        return f"status {payload.get('status')}, not needs_person or polarity-only out_of_scope"
     codes = {str(q.get("code")) for q in payload.get("needs_person") or [] if isinstance(q, Mapping)}
     if codes != {POLARITY_SPLIT_REASON}:
         return "its questions are " + (", ".join(sorted(codes)) or "none") + f", not {POLARITY_SPLIT_REASON} alone"
@@ -297,6 +297,15 @@ def _polarity_hold_refusal(payload: Mapping[str, Any] | None) -> str:
     others = sorted((flags & blocking_flags_for(dict(payload))) - {POLARITY_SPLIT_REASON})
     if others:
         return "other blocking flags: " + ", ".join(others)
+    if payload.get("status") == "out_of_scope":
+        excluded = [item for field in ("excluded_rows", "excluded_members") for item in payload.get(field) or []
+                    if isinstance(item, Mapping) and item.get("reason") in ("out_of_scope", "out_of_scope_ms1_only")]
+        if excluded:
+            return "out-of-scope rows or members are not a polarity-only hold"
+        out_of_scope_flags = flags & {"gc", "gc_ms", "gcms", "srm", "mrm", "sim", "prm", "di", "di_ms",
+                                     "direct_infusion", "imaging", "imaging_ms"}
+        if out_of_scope_flags:
+            return "out-of-scope flags: " + ", ".join(sorted(out_of_scope_flags))
     taken = polarity_split_rows(payload)
     if not taken:
         return "no row is left out for polarity switching"
@@ -455,6 +464,8 @@ def derive_polarity_split(
         "kind": "polarity_split", "triage_relative_path": triage_relative_path, "triage_sha256": triage_sha256,
         "triage_record_sha256": triage_record_sha256, "decision": dict(decision),
     }
+    if payload.get("status") == "out_of_scope":
+        out["derived_from"]["parent_status"] = "out_of_scope"
     return out
 
 
@@ -495,7 +506,9 @@ def polarity_split_shape_problems(payload: Mapping[str, Any]) -> list[str]:
     if POLARITY_SPLIT_REASON not in {str(f.get("code")) for f in payload.get("flags") or [] if isinstance(f, Mapping)}:
         problems.append(f"a polarity-split child keeps its {POLARITY_SPLIT_REASON} flag")
     derived = payload.get("derived_from")
-    if not isinstance(derived, Mapping) or sorted(derived) != sorted(DERIVED_FROM_KEYS) \
+    derived_keys = (*DERIVED_FROM_KEYS, "parent_status") if isinstance(derived, Mapping) and "parent_status" in derived else DERIVED_FROM_KEYS
+    if not isinstance(derived, Mapping) or sorted(derived) != sorted(derived_keys) \
+            or ("parent_status" in derived and derived["parent_status"] != "out_of_scope") \
             or derived.get("kind") != "polarity_split" or derived.get("decision") != decision:
         problems.append("derived_from does not name the parent payload and the decision of "
                         f"{decision['date']} ({', '.join(DERIVED_FROM_KEYS)})")

@@ -13,7 +13,7 @@ allowed-tools:
 
 # MS-DIAL unit triage
 
-Skill version: **1.5.0**.
+Skill version: **1.6.0**.
 
 For a read-Unknown header with confirmed MS2, never silently infer its execution type. Follow
 [person-decided acquisition](../../../docs/person-decided-acquisition.md): raise `acquisition_unresolved`
@@ -209,8 +209,11 @@ tokens, extensions or top folders is refused unless it states why (`heterogeneou
      evidence cannot assign the files to a mode.
    - **m/z-segmented DDA** (`SCAN01`..`SCAN06` files of one sample) is kept as separate files, with the informational
      flag `segmented_acquisition` (P3).
-   - **Polarity switching** stays blocking: a unit declared UNSPECIFIED or Both whose files may switch polarity flags
-     `polarity_switching` and asks it; such files never go to a run.
+   - **Polarity switching** is in scope through deterministic derivation, not a mixed-polarity run. Keep the parent
+     `needs_person` with the single question and flag `polarity_switching`. The 2026-11-19 decision derives positive
+     and negative runs over the same files, or the 2026-11-20 decision one own-polarity run beside its partner.
+     Older `out_of_scope` parents are eligible only when polarity switching is their sole cause. Other questions or
+     out-of-scope files still refuse the derivation; the raw-header preflight still decides acquisition at run.
    **Inclusion- or exclusion-list DDA is untargeted DDA and in scope** (AcquireX, inclusion-list-prioritised MS2,
    background exclusion lists, tDDA, HERMES): set `acquisition_mode` `DDA` and add the informational flag
    `targeted_dda` (`suspected` or `confirmed`, naming its groups) so reports can note the MS2-selection bias. Never
@@ -248,7 +251,8 @@ tokens, extensions or top folders is refused unless it states why (`heterogeneou
 11. **What stays a question.** Only what the evidence cannot settle and no rule above decides: which of two batches or
     injections of one sample belongs to an analysis; which archive file is which Catalog row when no name, mwTab line
     or listing ties them; a listing that cannot be read before download; a folder against a header; a name token
-    against a file-level declaration; polarity switching; files no evidence assigns to an acquisition mode.
+    against a file-level declaration; unresolved polarity-switching parent files pending deterministic derivation;
+    files no evidence assigns to an acquisition mode.
 
 ## Status
 
@@ -257,7 +261,7 @@ tokens, extensions or top folders is refused unless it states why (`heterogeneou
 | `ready` | can go to the plan: no question open, no blocking flag unanswered, no kept file inferred at low confidence | pass |
 | `needs_person` | at least one question in `needs_person` | hold |
 | `abstained` | nothing assigned, because names give no signal | hold |
-| `out_of_scope` | outside the campaign (polarity switching, GC, SRM); a person accepts the exclusion | hold |
+| `out_of_scope` | outside the campaign (GC, SRM/MRM, SIM, PRM, DI-MS, imaging); a person accepts the exclusion | hold |
 | `excluded` | left out by the policy of 2026-11-18 (`exclusion`: `no_product_ion_files`, `no_files`, `shared_content_unassigned`); keeps, asks and holds nothing | pass; the plan leaves it out (`triage_unit_excluded`) |
 
 ## What is checked
