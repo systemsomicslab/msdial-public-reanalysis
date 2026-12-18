@@ -13,7 +13,7 @@ allowed-tools:
 
 # MS-DIAL unit triage
 
-Skill version: **2.1.0**.
+Skill version: **2.2.0**.
 
 For a read-Unknown header with confirmed MS2, never silently infer its execution type. Follow
 [person-decided acquisition](../../../docs/person-decided-acquisition.md): raise `acquisition_unresolved`
@@ -285,6 +285,11 @@ tokens, extensions or top folders is refused unless it states why (`heterogeneou
 | `excluded` | left out by the policy of 2026-11-18 (`exclusion`: `no_product_ion_files`, `no_files`, `shared_content_unassigned`); keeps, asks and holds nothing | pass; the plan leaves it out (`triage_unit_excluded`) |
 
 ## What is checked
+
+In a revision, keep groups used by an unrevised unit unchanged, including their evidence and rationale. The
+prompt lists kept groups shared across the revision boundary; place an answer in the revised unit's own fields.
+The in-session check compares every unrevised payload with wrapper-bound comparable hashes and reports X-SCOPE,
+so repair unintended sibling changes before answering. This never relaxes the wrapper or T-SPEC's final scope check.
 
 For a revision, the in-session checker receives only the named units' answered codes from their existing
 decision lineage, computed by the wrapper. It does not receive earlier answer text or the review log. Do not

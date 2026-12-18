@@ -348,7 +348,7 @@ launched the agent (`scripts/run-triage-agent.py`), from the harness's own trans
     {"role": "metadata_text", "path": "inputs/AN004552.mwtab.txt", "sha256": "...", "bytes": 0,
      "source_url": "https://www.metabolomicsworkbench.org/rest/study/analysis_id/AN004552/mwtab/txt"}
   ],
-  "skill": {"name": "msdial-unit-triage", "version": "2.1.0", "path": ".claude/skills/msdial-unit-triage/SKILL.md",
+  "skill": {"name": "msdial-unit-triage", "version": "2.2.0", "path": ".claude/skills/msdial-unit-triage/SKILL.md",
             "sha256": "...", "repo_commit": "<40 hex>"},
   "wrapper": {"path": "scripts/run-triage-agent.py", "sha256": "...", "repo_commit": "<40 hex, or null>"},
   "prompt": {"template_path": "prompts/unit-triage-task.v2.md", "template_sha256": "...",
@@ -375,7 +375,7 @@ launched the agent (`scripts/run-triage-agent.py`), from the harness's own trans
                "script": {"path": "scripts/triage-digest.py", "version": "1.1.0", "sha256": "...",
                           "repo_commit": "<40 hex>"}},
     "context": {"decided_at": "<finished_at>", "model": "claude-opus-5-5", "agent": "claude-code",
-                "skill_version": "2.1.0", "purpose": null}
+                "skill_version": "2.2.0", "purpose": null}
   }
 }
 ```
@@ -1516,6 +1516,12 @@ private harness file, never the offered inputs: no previous answer text, operato
 This affects only payload-only preview; passing preview answers to full validation refuses. Post-commit T-STATUS
 and T-REVISION still use the actual log. One `scope_ms1_only` answer also covers `ms1_only`, including when the
 corresponding revision drops that flag; no other code is aliased or settled.
+
+From skill 2.2.0, a revision prompt lists kept groups also used by unrevised siblings (exception-placed items
+included). Shared evidence/rationale stays unchanged; the answer belongs in the revised unit's own fields.
+The in-session checker receives only SHA-256 fingerprints of each unrevised unit's `expander.comparable` bytes,
+in a separate SHA-bound private harness context. It reports X-SCOPE on any changed/missing sibling before the
+agent finishes. Full wrapper expansion and T-SPEC replay still enforce the original scope independently.
 
 Conservative defaults: an answer to `triage_header_disagreement` does not settle `folder_header_disagreement`
 (T-HEADER) or `ms1_only`. Each needs a separate person answer; header facts do not authorize clearing either flag.

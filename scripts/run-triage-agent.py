@@ -1017,18 +1017,21 @@ def ancestor_problems(path: Path) -> tuple[list[str], list[dict[str, str]]]:
 
 
 def spec_server_config(code_dir: Path, inputs: Path, out: Path, work: Path, skill_version: str,
-                       answer_context: tuple[Path, str] | None = None) -> dict[str, Any]:
+                       answer_context: tuple[Path, str] | None = None,
+                       scope_context: tuple[Path, str] | None = None) -> dict[str, Any]:
     """The spec check server of one session (scripts/triage-spec-server.py from the session's code tree)."""
     return {"type": "stdio", "command": sys.executable,
             "args": ["-I", str(code_dir / SPEC_SERVER_PATH), "--inputs", str(inputs), "--out", str(out), "--work", str(work),
                      "--skill-version", skill_version, *(["--answered-codes", str(answer_context[0]),
-                     "--answered-codes-sha256", answer_context[1]] if answer_context else [])]}
+                     "--answered-codes-sha256", answer_context[1]] if answer_context else []),
+                     *(["--protected-units", str(scope_context[0]), "--protected-units-sha256", scope_context[1]] if scope_context else [])]}
 
 
 def build_session(root: Path, code: CodeSnapshot, triage_inputs: Path, offered: list[Offered],
                   servers: Mapping[str, Mapping[str, Any]], claude: list[str], model: str | None,
                   probe: Callable[[Mapping[str, Any]], dict[str, Any]], effort: str | None = None,
-                  code_dir: Path | None = None, *, revision_answers: Mapping[str, list[str]] | None = None) -> Session:
+                  code_dir: Path | None = None, *, revision_answers: Mapping[str, list[str]] | None = None,
+                  protected_units: Mapping[str, str] | None = None) -> Session:
     root = long_path(root)
     work, inputs, out, harness = root / "work", root / "inputs", root / "out", root / "harness"
     for folder in (work, inputs, out, harness):
@@ -1039,6 +1042,12 @@ def build_session(root: Path, code: CodeSnapshot, triage_inputs: Path, offered: 
         path = harness / "revision-answers.json"
         path.write_bytes(data)
         answer_context = (path, sha256_bytes(data))
+    scope_context = None
+    if protected_units is not None:
+        data = curated.canonical_json({"schema": "msdial-triage-preview-scope.v1", "protected_sha256": protected_units})
+        path = harness / "revision-scope.json"
+        path.write_bytes(data)
+        scope_context = (path, sha256_bytes(data))
     skill = work / SKILL_PATH
     skill.parent.mkdir(parents=True)
     skill.write_bytes(code.skill)
@@ -1058,7 +1067,8 @@ def build_session(root: Path, code: CodeSnapshot, triage_inputs: Path, offered: 
     if SPEC_SERVER in wanted:
         if code_dir is None:
             raise WrapperError(f"the skill allows {SPEC_SERVER}, but no code tree was written for it")
-        servers = {**servers, SPEC_SERVER: spec_server_config(long_path(code_dir), inputs, out, work, code.skill_version, answer_context)}
+        servers = {**servers, SPEC_SERVER: spec_server_config(long_path(code_dir), inputs, out, work, code.skill_version,
+                                                            answer_context, scope_context)}
     missing = [name for name in wanted if name not in servers]
     if missing:
         raise WrapperError(f"no configuration for the MCP server(s) the skill allows: {', '.join(missing)}")
@@ -1840,9 +1850,10 @@ def expand_session(session: Session, result: SessionResult, code_dir: Path, inpu
 
 def _prepare_session(session_root: Path, triage_inputs: Path, offered: list[Offered], notes: list[str], prompt: bytes,
                      ports: Ports, options: Options, summary: dict[str, Any], code_dir: Path | None = None, *,
-                     revision_answers: Mapping[str, list[str]] | None = None) -> Session:
+                     revision_answers: Mapping[str, list[str]] | None = None,
+                     protected_units: Mapping[str, str] | None = None) -> Session:
     session = build_session(session_root, ports.code, triage_inputs, offered, ports.servers, ports.claude, options.model,
-                            ports.probe, options.effort, code_dir, revision_answers=revision_answers)
+                            ports.probe, options.effort, code_dir, revision_answers=revision_answers, protected_units=protected_units)
     (session.harness / "prompt.md").write_bytes(prompt)
     launch_plan = {"argv": session.argv, "cwd": str(session.work), "env_set": SESSION_ENV,
                    "settings": SESSION_SETTINGS, "denied_tools": session.denied, "servers": session.servers,
@@ -1871,6 +1882,21 @@ def _validate_after(triage_dir: Path, ports: Ports, session: Session, summary: d
 def _revision_number(path: Path) -> int:
     match = re.match(r"^.+\.r(?P<n>[0-9]+)\.json$", path.name)
     return int(match.group("n")) if match else 0
+
+
+def shared_revision_groups(spec: Mapping[str, Any], current: Mapping[str, Mapping[str, Any]], revised: set[str]) -> list[str]:
+    """Group prose may affect every unit that keeps its items, including exception-placed items."""
+    groups = {group["id"] for group in spec.get("groups", [])}
+    exceptions = {item["id"]: item.get("group") for item in spec.get("exceptions", [])}
+    owners: dict[str, set[str]] = {}
+    for unit, payload in current.items():
+        for item in [*payload.get("rows", []), *payload.get("added_members", [])]:
+            rule = item.get("rule_id")
+            group = rule if rule in groups else exceptions.get(rule)
+            if group:
+                owners.setdefault(group, set()).add(unit)
+    return [f"- `{group}`: also used by unrevised unit(s) {', '.join('`' + unit + '`' for unit in sorted(units - revised))}."
+            for group, units in sorted(owners.items()) if units & revised and units - revised]
 
 
 def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp: str, options: Options, ports: Ports,
@@ -2069,6 +2095,9 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
             store_digest = {"path": name, "sha256": sha256_bytes(data),
                             "script": ports.code.identity(DIGEST_PATH, str(digest_script.DIGEST_VERSION))}
     units = [item["unit"] for item in plan]
+    preview_expander = load_module(code_dir, EXPANDER_PATH)
+    protected_units = {unit: sha256_bytes(preview_expander.comparable(payload)) for unit, payload in current.items() if unit not in units}
+    shared_groups = shared_revision_groups(json.loads(previous_spec.read_bytes()), current, set(units))
     summary["units"] = units
     purpose = options.analysis_purpose or next((str(p["purpose"]) for p in plan if p["purpose"]), None)
     bullets = "\n".join(
@@ -2077,11 +2106,12 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
         f"{p['seq']}, a {p['kind']})." for p in plan)
     prompt = render_prompt(ports.code.revision_template, accession=accession, unit_ids=", ".join(units),
                            input_dir="../inputs", output_dir="../out", analysis_purpose=purpose or "null",
-                           spec_name=spec_name, previous_spec=f"../{prior_spec.path}", revisions=bullets)
+                           spec_name=spec_name, previous_spec=f"../{prior_spec.path}", revisions=bullets,
+                           shared_groups="\n".join(shared_groups) or "No kept group is shared with an unrevised unit; every unrevised payload is still protected.")
     for item in plan:
         (inputs_dir / item["unit"] / f"r{item['number']}" / "prompt.md").write_bytes(prompt)
     session = _prepare_session(session_root, inputs_dir, list(offered.values()), [], prompt, ports, options, summary,
-                               code_dir, revision_answers=revision_answers)
+                               code_dir, revision_answers=revision_answers, protected_units=protected_units)
     if options.dry_run:
         summary["status"] = "prepared"
         return summary
