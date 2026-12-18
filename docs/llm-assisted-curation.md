@@ -1225,6 +1225,13 @@ released as it is. The release command handles each file of the triage directory
   path is refused, and the bundle is not written. Their own bytes are bound by hashes the replay checks, so they
   cannot be projected; they are written again without the path.
 
+C5 retains this handoff format, including its absolute frozen-sidecar paths, as an explicit compatibility
+exception. It applies to handoffs offered with download-store listings too. New store listings, digests and
+prompts contain neither absolute paths nor operator names. The release projection above covers those handoffs;
+the original bytes remain unchanged and SHA-bound. Any later change to how new handoffs are written must not
+rewrite existing handoffs or their decision records; relative writing may be unnecessary where release projection
+already supplies portability. Copy-only C5 acceptance additionally checks that handoff paths name no user profile.
+
 The original handoff's sha256 stays verifiable without its bytes. Four released files name it, and the index's
 `original_sha256` must equal them:
 - the triage's `catalog_handoff_sha256` (released byte for byte, bound by `triage_sha256`);

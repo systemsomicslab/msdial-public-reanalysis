@@ -76,6 +76,10 @@ class StoreListingTests(base.WrapperCase):
                     if kind == "objects":
                         self.assertEqual(Path(item["path"]).name, "ST002747.objects.tsv")
                     listing = fixture.triage_dir() / item["path"]
+                    scrub = rta.Scrubber.for_session(fixture.tmp, rta.operator_terms(["Quokka"]))
+                    for offered in (fixture.triage_dir() / "inputs").rglob("*"):
+                        if offered.is_file() and offered.suffix in {".tsv", ".md"}:
+                            self.assertEqual(scrub.found(offered.read_text(encoding="utf-8")), [], offered.name)
                     listing.write_bytes(listing.read_bytes() + b" ")
                     report = fixture.validate()
                     self.assertTrue(any(f.check == "T-RECORD" and f.level == "error" for f in report.findings))
@@ -87,6 +91,38 @@ class StoreListingTests(base.WrapperCase):
         code, [summary] = self.run_wrapper("ok")
         self.assertEqual((code, summary["verdict"]), (0, "pass"), summary)
         self.ports.store_lister.assert_not_called()
+
+    def test_store_triage_handoffs_are_projected_for_release_without_rewriting_bound_originals(self):
+        self.configure_store("7z")
+        code, [summary] = self.run_wrapper("ok")
+        self.assertEqual((code, summary.get("verdict")), (0, "pass"), summary)
+        folder = self.triage_dir()
+        originals = {p.relative_to(folder).as_posix(): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+        handoffs = {name: data for name, data in originals.items() if name.endswith("/handoff.json")}
+        self.assertTrue(handoffs)
+        self.assertTrue(all(base.curated._holds_absolute_path(data) for data in handoffs.values()))
+        # Only synthetic release metadata: no runner, ledger or campaign operation.
+        (self.campaign / "campaign-manifest.json").write_text(json.dumps({
+            "triage": {"directory": str(self.campaign / "triage")}}), encoding="utf-8")
+        for label, workspace in (("relative", self.campaign), ("external", self.tmp / "unrelated-workspace")):
+            bundle = self.tmp / ("release-" + label)
+            index = base.curated.write_release(campaign_dir=self.campaign, out=bundle, workspace_root=workspace,
+                                              approved_digest="sha256:" + "0" * 64)
+            projected = {entry["name"]: entry for entry in index["triage_inputs"]}
+            self.assertEqual(set(projected), {f"triage/ST002747/{name}" for name in handoffs})
+            for name, original in handoffs.items():
+                entry = projected[f"triage/ST002747/{name}"]
+                released = (bundle / entry["release"]).read_bytes()
+                self.assertEqual(entry["projection"], "release_projection")
+                self.assertEqual(entry["original_sha256"], hashlib.sha256(original).hexdigest())
+                self.assertEqual(entry["release_sha256"], hashlib.sha256(released).hexdigest())
+                value = json.loads(released)
+                for key, filename, _kind in rta._SIDECARS:
+                    self.assertEqual(value[key], filename if label == "relative" else "<external>/" + filename)
+                self.assertFalse(base.curated._holds_absolute_path(released))
+            self.assertEqual(base.curated.release_redaction_findings(bundle), [])
+            for name, original in originals.items():
+                self.assertEqual((folder / name).read_bytes(), original, name)
 
     def test_not_ready_store_offers_nothing(self):
         self.configure_store()
