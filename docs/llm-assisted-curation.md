@@ -18,6 +18,13 @@ mzData remains unsupported. Only one encoding per sample is kept. `format_choice
 encodings, not conversion alone. This does not grant download, conversion or execution approval.
 
 ## 1. Division of labour
+From skill 1.9.0, the wrapper can supplement names/content-key evidence from an already-approved local download
+store (`--download-store-root`, read-only). Remote zip listings remain preferred and bound listings are never
+replaced. Store listings bind object SHA-256 receipts; nonarchive objects share one accession objects TSV with
+per-object receipts. No raw bytes are offered to the session. Default previews read metadata only; missing CRCs
+remain unknown, never zero or invented. `--compute-store-crc32` explicitly opts into local byte reads for missing keys.
+Such a post-download listing is not remote pre-download evidence and settles no acquisition claim or person question.
+
 From skill 1.8.0 / expander 1.4.0, a member held for polarity switching can carry optional file fields and evidence.
 Only described members are promoted to a polarity child's added_members. Undescribed members remain excluded with
 `polarity_derivation: not_derived_missing_file_fields`; no role or acquisition is fabricated. This permits an
@@ -341,7 +348,7 @@ launched the agent (`scripts/run-triage-agent.py`), from the harness's own trans
     {"role": "metadata_text", "path": "inputs/AN004552.mwtab.txt", "sha256": "...", "bytes": 0,
      "source_url": "https://www.metabolomicsworkbench.org/rest/study/analysis_id/AN004552/mwtab/txt"}
   ],
-  "skill": {"name": "msdial-unit-triage", "version": "1.8.0", "path": ".claude/skills/msdial-unit-triage/SKILL.md",
+  "skill": {"name": "msdial-unit-triage", "version": "1.9.0", "path": ".claude/skills/msdial-unit-triage/SKILL.md",
             "sha256": "...", "repo_commit": "<40 hex>"},
   "wrapper": {"path": "scripts/run-triage-agent.py", "sha256": "...", "repo_commit": "<40 hex, or null>"},
   "prompt": {"template_path": "prompts/unit-triage-task.v2.md", "template_sha256": "...",
@@ -368,7 +375,7 @@ launched the agent (`scripts/run-triage-agent.py`), from the harness's own trans
                "script": {"path": "scripts/triage-digest.py", "version": "1.1.0", "sha256": "...",
                           "repo_commit": "<40 hex>"}},
     "context": {"decided_at": "<finished_at>", "model": "claude-opus-5-5", "agent": "claude-code",
-                "skill_version": "1.8.0", "purpose": null}
+                "skill_version": "1.9.0", "purpose": null}
   }
 }
 ```
@@ -1217,6 +1224,13 @@ released as it is. The release command handles each file of the triage directory
 - A payload, a revision, a decision record, the review log or a file that is not JSON that holds an absolute
   path is refused, and the bundle is not written. Their own bytes are bound by hashes the replay checks, so they
   cannot be projected; they are written again without the path.
+
+C5 retains this handoff format, including its absolute frozen-sidecar paths, as an explicit compatibility
+exception. It applies to handoffs offered with download-store listings too. New store listings, digests and
+prompts contain neither absolute paths nor operator names. The release projection above covers those handoffs;
+the original bytes remain unchanged and SHA-bound. Any later change to how new handoffs are written must not
+rewrite existing handoffs or their decision records; relative writing may be unnecessary where release projection
+already supplies portability. Copy-only C5 acceptance additionally checks that handoff paths name no user profile.
 
 The original handoff's sha256 stays verifiable without its bytes. Four released files name it, and the index's
 `original_sha256` must equal them:
