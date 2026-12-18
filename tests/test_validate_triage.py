@@ -612,12 +612,14 @@ class FalsePassTest(TriageCase):
         self.assertEqual(report.unit_verdict("AN007766"), "error")
         self.assertTrue(any(f.check == "T-POL" and "child" in f.message for f in report.findings if f.unit == "AN007766"))
 
-    def test_a_unit_that_runs_cannot_keep_mzxml(self) -> None:
+    def test_a_kept_mzxml_is_a_conversion_source_not_a_direct_input(self) -> None:
         docs = te.build_good("ST002747")
         row = next(r for r in docs["AN004457"]["rows"] if r["raw_file"] == "Inf1_infected_NA_1__025")
         row["member_path"] = row["member_path"][: -len(".raw")] + ".mzXML"
         report, _ = self.run_validator("ST002747", docs)
-        self.assertIn("T-FORMAT", self.checks(report, unit="AN004457"))
+        self.assertNotIn("T-FORMAT", self.checks(report, unit="AN004457"))
+        self.assertTrue(any(f.check == "T-FORMAT" and f.level == "note" and "CONV-1" in f.message
+                            for f in report.findings if f.unit == "AN004457"))
         docs["AN004457"]["status"] = "out_of_scope"
         report, _ = self.run_validator("ST002747", docs)
         self.assertNotIn("T-FORMAT", self.checks(report, unit="AN004457"))
@@ -800,7 +802,7 @@ class SecondReviewTest(TriageCase):
         report, _ = self.run_validator("ST004606", docs)
         self.assertIn("the Catalog puts unit AN007766 in ST004606, the triage in ST000001", messages(report, "T-COVER", "AN007766"))
 
-    def test_a_raw_file_only_row_that_resolves_to_mzxml_is_refused(self) -> None:
+    def test_a_raw_file_only_row_resolving_to_mzxml_reports_conversion(self) -> None:
         """ST002747 with only the Lipids/Neg mzXML of Inf1_infected_NA_1__025 in the listing."""
         docs = te.build_good("ST002747")
         row = next(r for r in docs["AN004457"]["rows"] if r["raw_file"] == INF25)
@@ -808,8 +810,8 @@ class SecondReviewTest(TriageCase):
         _, _, listing_path = te.load("ST002747")
         listing = [m for m in vt.read_listing(listing_path) if vt.stem(m.path) != INF25 or m.path.endswith("Lipids/Neg/" + INF25 + ".mzXML")]
         report = vt.validate(te.write(docs, self.tmp / "mzxml-only"), vt.read_catalog(te.fixture_dir("ST002747") / "catalog.json"), listing)
-        formats = messages(report, "T-FORMAT", "AN004457")
-        self.assertTrue(any(m.startswith(f"{INF25} (VIAH002_003_WorkbenchUpload/Lipids/Neg/{INF25}.mzXML) is mzXML") for m in formats), formats)
+        formats = messages(report, "T-FORMAT", "AN004457", "note")
+        self.assertTrue(any(m.startswith(f"{INF25} (VIAH002_003_WorkbenchUpload/Lipids/Neg/{INF25}.mzXML) is an mzXML") for m in formats), formats)
 
     def test_a_row_the_index_cannot_resolve_joins_each_same_stem_member_without_merging_them(self) -> None:
         """Without a listing, an mzML copy beside the .raw makes the bare name Inf1_infected_NA_1__025 ambiguous."""

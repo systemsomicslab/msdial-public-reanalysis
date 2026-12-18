@@ -142,7 +142,7 @@ REVIEW_LOG = "review-log.jsonl"
 RELEASE_INDEX = "release-index.json"
 TOOL_NAME = "validate-triage.py"
 
-RAW_EXTENSIONS = (".raw", ".mzml", ".mzxml", ".mzdata", ".wiff", ".wiff2", ".d", ".lcd", ".cdf", ".abf", ".ibf", ".baf", ".tdf")
+RAW_EXTENSIONS = (".raw", ".mzml", ".mzxml", ".mzxml.gz", ".mzxml.lzma", ".mzdata", ".wiff", ".wiff2", ".d", ".lcd", ".cdf", ".abf", ".ibf", ".baf", ".tdf")
 VENDOR_FOLDER = re.compile(r"(?i)^(.*?\.(?:d|raw))/.+")  # Agilent/Bruker .d and Waters .raw directories
 DECLARED_SOURCES = {"catalog_row", "catalog_unit", "mwtab", "repository_page"}
 WEAK_FIELDS = {"size", "size_bytes", "modified", "mtime", "timestamp", "crc32"}
@@ -722,7 +722,7 @@ def basename(path: str) -> str:
 
 
 def stem(name: str) -> str:
-    return re.sub(r"(?i)\.(raw|mzml|mzxml|mzdata|wiff2?|d|lcd|cdf)$", "", basename(name))
+    return re.sub(r"(?i)\.(raw|mzml|mzxml(?:\.gz|\.lzma)?|mzdata|wiff2?|d|lcd|cdf)$", "", basename(name))
 
 
 def _name_key(raw_file: str) -> str:
@@ -962,7 +962,8 @@ def product_ion_words(path: str) -> list[str]:
 # --------------------------------------------------------------------------------------- the checks
 
 
-CONVERSION_EXTENSIONS = (".mzxml", ".mzdata")
+MZXML_CONVERSION_EXTENSIONS = (".mzxml", ".mzxml.gz", ".mzxml.lzma")
+CONVERSION_EXTENSIONS = (*MZXML_CONVERSION_EXTENSIONS, ".mzdata")
 
 
 def _key_stem(key: str) -> str:
@@ -2768,8 +2769,11 @@ def _check_unit(
         # A row named only by raw_file is read through the member it resolves to: its folder and extension count.
         names = [label] + ([k.member] if k.member and k.member != label else [])
         shown = label if len(names) == 1 else f"{label} ({k.member})"
-        if status != "out_of_scope" and any(x.casefold().endswith(CONVERSION_EXTENSIONS) for x in (k.path, k.key)):
-            report.add("error", "T-FORMAT", unit, f"{shown} is mzXML or mzData, which MS-DIAL does not read; exclude it as requires_conversion (a reviewed conversion to mzML is a separate step)")
+        if status != "out_of_scope":
+            if any(x.casefold().endswith(".mzdata") for x in (k.path, k.key)):
+                report.add("error", "T-FORMAT", unit, f"{shown} is mzData, which MS-DIAL does not read; exclude it as requires_conversion (no campaign converter supports it)")
+            elif any(x.casefold().endswith(MZXML_CONVERSION_EXTENSIONS) for x in (k.path, k.key)):
+                report.add("note", "T-FORMAT", unit, f"{shown} is an mzXML conversion source, not an MS-DIAL input: the campaign converter must write mzML; CONV-1 checks the source/output conversion record before run")
         expected_ion = child["ion_mode"] if child else unit_ion
         if ion == "switching" and "polarity_switching" not in flags:
             report.add("error", "T-POL", unit, f"{label} is polarity switching without a polarity_switching flag")

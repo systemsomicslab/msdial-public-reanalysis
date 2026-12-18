@@ -13,7 +13,7 @@ allowed-tools:
 
 # MS-DIAL unit triage
 
-Skill version: **1.6.0**.
+Skill version: **1.7.0**.
 
 For a read-Unknown header with confirmed MS2, never silently infer its execution type. Follow
 [person-decided acquisition](../../../docs/person-decided-acquisition.md): raise `acquisition_unresolved`
@@ -133,7 +133,8 @@ tokens, extensions or top folders is refused unless it states why (`heterogeneou
 4. **Groups of members** (`applies_to: members`) for every raw-like listed member no row resolves to: pooled QC and
    blanks a unit keeps (only when folder and name tie them to exactly one unit, or `keep: [units]` with
    `shared_reason` when the study really shares one), and exclusions: `archive_metadata`, `not_raw_data`,
-   `alternative_format_copy` (an mzML copy beside vendor files), `requires_conversion` (mzXML, mzData),
+   `alternative_format_copy` (an mzML copy beside vendor files), `requires_conversion` (mzData, or an mzXML copy
+   beside a readable encoding of the same sample),
    `duplicate_content` (a CRC32-and-size twin), `ms1_only_no_msms` (rule 3), and `no_sample_metadata`: a raw file of
    a sample no Catalog row and no mwTab Samples line names (a repeat injection, another submission's run) is left out
    with a detail saying what it seems to be; samples need metadata, so it is never a question. A member is in the
@@ -147,6 +148,12 @@ tokens, extensions or top folders is refused unless it states why (`heterogeneou
    `ms1_only_excluded` flag, never at low confidence and never on a file whose own name says product-ion spectra,
    `shared_content_unassigned` only in a unit excluded for it and only for a file with a twin in another arm's place,
    `polarity_switching` only with its flag.
+
+   **mzXML-only deposits keep their mzXML inputs as conversion sources**, including `.mzXML.gz` and `.mzXML.lzma`.
+   They do not run directly: the campaign converter unpacks if needed, writes mzML and records source/output lineage;
+   CONV-1 blocks a run without that evidence. mzData remains `requires_conversion` and unsupported. Ask
+   `format_choice` only when a sample has two readable encodings to choose between, not solely because mzXML needs
+   conversion. Keep only one encoding per sample; an mzXML copy beside a retained readable encoding stays excluded.
    A group's own `exclude` applies in every unit, so give `needs_person` in the `exclude` list of the unit that asks,
    and flag `ms1_only_excluded` on every unit (`shared_flags`) for a group excluded as `ms1_only_no_msms`.
 6. **File fields** of a kept group: `role`, `ion_mode`, `chromatography` (HILIC, RP, normal_phase, other, unknown),
