@@ -1,6 +1,6 @@
 <!--
 unit-triage-revision.v2: the task prompt scripts/run-triage-agent.py --revise renders for one revision session under
-skill 2.1.0 (docs/llm-assisted-curation.md sections 2.4 and 6). A revision rewrites the accession's spec as
+skill 2.2.0 (docs/llm-assisted-curation.md sections 2.4 and 6). A revision rewrites the accession's spec as
 <accession>.spec.r<N>.json because of review-log entries (a person's answer, or a validator verdict) about named units;
 code expands it, and only the named units' payloads may change (X-SCOPE). The skill states the procedure; this prompt
 states only the accession, the units, their causes, the directories and the boundaries.
@@ -15,6 +15,7 @@ Placeholders, each written as its name in double braces below this comment and r
   previous_spec     the current spec, relative to the working directory
   analysis_purpose  the analysis_purpose, verbatim, or the word null
   revisions         one line per unit: its current payload and the cause entry
+  shared_groups     kept groups also used by an unrevised unit
 
 The rendered prompt is stored as inputs\<unit_id>\r<N>\prompt.md and released byte for byte, so it must hold no
 absolute path, user name or e-mail address. The record binds this template by its sha256 at the repository commit and
@@ -65,9 +66,18 @@ The analysis purpose (context only; `null` means none was stated):
 
 ## Output
 
+### Shared Decisions That Must Stay Unchanged
+
+{{shared_groups}}
+
+Keep shared group evidence, rationale, file fields and disposition unchanged. Put the person's answer in the
+revised unit's own rationale, flags or other unit-specific fields, never into prose inherited by a sibling.
+Even groups not listed here may affect an unrevised payload; every unrevised unit remains protected.
+
 Write the whole spec again as `{{output_dir}}/{{spec_name}}`, and nothing else. Check it with `triage_spec_check` and
-fix what it reports with `Edit` until the check reports no error; the check does not compare the units you
-leave alone, so keep their groups, flags and questions as the current spec has them. Then reply with the single word
+fix what it reports with `Edit` until the check reports no error. The check compares the units left alone against
+wrapper-bound fingerprints and reports X-SCOPE before acceptance. Keep their groups, flags and questions as before;
+the wrapper and full validator repeat that protection independently. Then reply with the single word
 `done`.
 
 ## Boundaries

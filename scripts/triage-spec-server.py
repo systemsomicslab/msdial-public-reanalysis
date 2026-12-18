@@ -12,8 +12,8 @@ checks structure and payload consistency, while what the evidence means still go
     python -I scripts/triage-spec-server.py --inputs <session inputs> --out <session out> [--work <session work>]
         [--skill-version <x.y.z>]
 
-A revision's scope (X-SCOPE) is not checked here: the units a revision leaves alone are not in the session; the wrapper
-checks it after the session.
+A revision may supply SHA-bound fingerprints of unrevised units. The checker compares expander.comparable bytes
+before payload validation; the wrapper and T-SPEC still independently enforce X-SCOPE after the session.
 """
 
 from __future__ import annotations
@@ -23,6 +23,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import sys
 import tempfile
 import traceback
@@ -87,8 +88,27 @@ def read_answer_codes(path: Path | None, expected_sha256: str | None) -> dict[st
     return codes
 
 
+def read_protected_units(path: Path | None, expected_sha256: str | None) -> dict[str, str] | None:
+    if path is None and expected_sha256 is None:
+        return None
+    if path is None or expected_sha256 is None:
+        raise ValueError("Preview scope context needs both a file and its SHA-256")
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != expected_sha256:
+        raise ValueError("Preview scope context changed")
+    value = json.loads(data)
+    if not isinstance(value, dict) or set(value) != {"schema", "protected_sha256"} or value["schema"] != "msdial-triage-preview-scope.v1":
+        raise ValueError("Invalid preview scope context")
+    hashes = value["protected_sha256"]
+    if not isinstance(hashes, dict) or any(not isinstance(unit, str) or not isinstance(digest, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", digest) for unit, digest in hashes.items()):
+        raise ValueError("Preview scope context contains something other than unit/SHA-256 pairs")
+    return hashes
+
+
 def check(spec_file: str, inputs: Path, out: Path, work: Path | None, skill_version: str, *,
-          preview_answered_codes: dict[str, list[str]] | None = None) -> dict[str, Any]:
+          preview_answered_codes: dict[str, list[str]] | None = None,
+          protected_unit_sha256: dict[str, str] | None = None) -> dict[str, Any]:
     named = Path(spec_file)
     candidates = [named] if named.is_absolute() else [*([work / named] if work else []), out / named.name]
     path = next((p for p in candidates if p.is_file() and _inside(p, out)), None)
@@ -102,6 +122,13 @@ def check(spec_file: str, inputs: Path, out: Path, work: Path | None, skill_vers
     result = expander.expand(path.read_bytes(), expander.inputs_from_dir(inputs), ctx, spec_name=path.name)
     if not result.ok:
         found = [f.as_dict() for f in result.findings]
+        return {"ok": False, "stage": "expansion", "findings": found[:SHOWN], "more": max(0, len(found) - SHOWN)}
+    changed = [unit for unit, expected in (protected_unit_sha256 or {}).items()
+               if unit not in result.payloads or hashlib.sha256(expander.comparable(json.loads(result.payloads[unit]))).hexdigest() != expected]
+    if changed:
+        found = [{"code": "X-SCOPE", "unit": unit,
+                  "message": "The revision changes this unrevised unit; keep shared group text unchanged and put the answer in the revised unit's own fields."}
+                 for unit in sorted(changed)]
         return {"ok": False, "stage": "expansion", "findings": found[:SHOWN], "more": max(0, len(found) - SHOWN)}
     with tempfile.TemporaryDirectory(prefix="triage-spec-check-") as folder:
         directory = Path(folder)
@@ -126,6 +153,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--skill-version", default="0.0.0")
     parser.add_argument("--answered-codes", type=Path)
     parser.add_argument("--answered-codes-sha256")
+    parser.add_argument("--protected-units", type=Path)
+    parser.add_argument("--protected-units-sha256")
     args = parser.parse_args(argv)
     stdin = sys.stdin.buffer
     stdout = sys.stdout.buffer
@@ -161,8 +190,9 @@ def main(argv: list[str] | None = None) -> int:
             arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
             try:
                 codes = read_answer_codes(args.answered_codes, args.answered_codes_sha256)
+                protected = read_protected_units(args.protected_units, args.protected_units_sha256)
                 answer = check(str(arguments.get("spec_file") or ""), args.inputs, args.out, args.work, args.skill_version,
-                               preview_answered_codes=codes)
+                               preview_answered_codes=codes, protected_unit_sha256=protected)
                 error = False
             except Exception as exc:  # noqa: BLE001 - the session gets the failure as a tool error, never a crash
                 answer = {"ok": False, "error": f"{type(exc).__name__}: {exc}",
