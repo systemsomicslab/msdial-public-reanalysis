@@ -13,7 +13,7 @@ allowed-tools:
 
 # MS-DIAL unit triage
 
-Skill version: **1.9.0**.
+Skill version: **2.0.0**.
 
 For a read-Unknown header with confirmed MS2, never silently infer its execution type. Follow
 [person-decided acquisition](../../../docs/person-decided-acquisition.md): raise `acquisition_unresolved`
@@ -105,6 +105,9 @@ manifest digest that carries it. Never describe it as decided, accepted or confi
    DIA2, SCAN01..06, tDDA, HERMES, MS1; PRM, SRM, MRM, SIM, tMS2 (a targeted method); batch or date prefixes. A token
    starts a word: `Media` carries no DIA.
 4. **Raw headers** (`raw_header`) exist only after preflight (`phase: post_preflight`).
+   A spec unit may override the top-level phase with its own `phase`. In a header-caused revision, set
+   `units.<revised_unit>.phase: post_preflight`; keep the top-level phase and every unrevised unit's effective
+   phase unchanged. Never advance a sibling just because another unit now has header evidence.
 
 Sizes, timestamps and injection-number parity support a reading the names or declarations already give; they are
 never its only basis.

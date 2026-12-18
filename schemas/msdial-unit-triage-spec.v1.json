@@ -222,6 +222,7 @@
    "additionalProperties": false,
    "required": ["status", "confidence", "rationale", "unit_technical"],
    "properties": {
+    "phase": {"description": "Optional per-unit phase; defaults to the top-level phase. Advance only a revised unit after preflight, preserving every unrevised sibling's phase.", "enum": ["pre_download", "post_preflight"]},
     "status": {"enum": ["ready", "needs_person", "abstained", "out_of_scope", "excluded"]},
     "exclusion": {
      "description": "Required exactly when status is excluded: the triage policy's reason for leaving the unit out with no question. no_product_ion_files (no file with product-ion spectra is left once MS1-only files are left out), no_files (the deposit holds no raw file of the unit), shared_content_unassigned (its arm's copies are byte-identical to another arm's; both units are excluded).",

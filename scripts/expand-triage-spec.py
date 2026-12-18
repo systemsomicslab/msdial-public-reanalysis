@@ -53,7 +53,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-EXPANDER_VERSION = "1.5.0"
+EXPANDER_VERSION = "1.6.0"
 SPEC_SCHEMA_ID = "msdial-unit-triage-spec.v1"
 PAYLOAD_SCHEMA_ID = "msdial-unit-triage.v2"
 SKILL_NAME = "msdial-unit-triage"
@@ -1073,7 +1073,7 @@ class Expander:
             "catalog_handoff_sha256": source.handoff_sha256,
             "catalog_row_count": len(source.rows),
             "standing": "model_inference",
-            "phase": self.spec["phase"],
+            "phase": entry.get("phase", self.spec["phase"]),
             "decided_by": {"agent": self.ctx.agent, "model": self.ctx.model, "skill": SKILL_NAME,
                            "skill_version": self.ctx.skill_version},
             "decided_at": self.ctx.decided_at,
