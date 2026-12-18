@@ -778,6 +778,8 @@ class ListedMember:
     path: str
     size: int
     crc32: str
+    depth: int = 1
+    disposition: str = ""
 
 
 def read_listing(path: Path) -> list[ListedMember]:
@@ -797,6 +799,8 @@ def read_listing(path: Path) -> list[ListedMember]:
                     path=_norm_path(row[fields["path"]]),
                     size=int(row[fields["size"]] or 0),
                     crc32=(row[crc_field] or "").upper(),
+                    depth=int(row.get(fields.get("depth", "")) or 1),
+                    disposition=str(row.get(fields.get("disposition", "")) or ""),
                 )
             )
         return out
@@ -820,6 +824,25 @@ def check_listing_agreement(report: "Report", paths: Iterable[Path]) -> None:
                         f"listings {seen[key][2]} and {Path(path).name} disagree on {archive}:{member} size or CRC32")
                 else:
                     seen[key] = (*value, Path(path).name)
+
+
+def expanded_archive_paths(listed: Iterable[ListedMember]) -> set[str]:
+    return {_norm_path(member.path).casefold() for member in listed if member.disposition == "expanded_archive"}
+
+
+def nested_listing_problems(listed: Iterable[ListedMember]) -> list[str]:
+    """The offered nested lineage must be closed by explicit parent-container rows."""
+    listed = list(listed)
+    containers = {_norm_path(member.path).casefold(): member for member in listed if member.disposition == "expanded_archive"}
+    problems = []
+    for member in listed:
+        if member.disposition == "expanded_archive" and not member.path.casefold().endswith(NESTED_ARCHIVE_EXTENSIONS):
+            problems.append(f"expanded container {member.path} is not an archive")
+        if member.depth > 1:
+            parent = containers.get(_norm_path(member.archive or "").casefold())
+            if parent is None or parent.depth != member.depth - 1:
+                problems.append(f"nested member {member.path} has no matching parent container at depth {member.depth - 1}")
+    return problems
 
 
 @dataclass
@@ -2410,10 +2433,17 @@ def validate(
     report.accession = sorted(accessions)[0] if accessions else None
 
     listed = list(listings)
+    for problem in nested_listing_problems(listed):
+        report.add("error", "T-RECORD", None, problem)
+    expanded = expanded_archive_paths(listed)
+    for unit, payload in triages.items():
+        for item in [*payload.get("rows", []), *payload.get("added_members", [])]:
+            if _norm_path(str(item.get("member_path") or "")).casefold() in expanded:
+                report.add("error", "T-FORMAT", unit, "an expanded archive container is not an analysis input")
     by_key: dict[str, ListedMember] = {}
     for m in listed:
         by_key.setdefault(member_key(m.path), m)
-    resolver = Resolver(m.path for m in listed) if listed else Resolver(_triage_member_paths(triages))
+    resolver = Resolver(m.path for m in listed if m.disposition != "expanded_archive") if listed else Resolver(_triage_member_paths(triages))
 
     if catalog is not None:
         # A campaign's handoffs directory spans many accessions; only this accession's units count here.
@@ -3226,7 +3256,8 @@ def _check_cross_unit(report: Report, triages: dict[str, dict[str, Any]], listed
 
     # T-EXCL against the listing: an exclusion reason the listing contradicts drops a file silently. A file said not to be
     # in the archive may be inside an archive the listing holds unopened: a person looks first.
-    nested = sorted({_norm_path(m.path) for m in listed if _norm_path(m.path).casefold().endswith(NESTED_ARCHIVE_EXTENSIONS)
+    expanded = expanded_archive_paths(listed)
+    nested = sorted({_norm_path(m.path) for m in listed if _norm_path(m.path).casefold() not in expanded and _norm_path(m.path).casefold().endswith(NESTED_ARCHIVE_EXTENSIONS)
                      and is_raw_like(m.path) is False and not basename(m.path).startswith("._")})
     for unit, t in triages.items():
         unopened = 0

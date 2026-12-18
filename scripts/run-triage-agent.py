@@ -727,7 +727,7 @@ def _store_listing_tsv(members: list[dict[str, Any]]) -> bytes:
 def offer_store_listings(inputs: Path, bound: list[Offered], lister: Callable,
                          accession: str) -> tuple[list[Offered], list[str]]:
     """Supplement, never replace, the listings already offered or bound to an accession."""
-    existing_urls, archives = set(), set()
+    existing_urls, archives, unopened_members, expanded_members = set(), set(), set(), set()
     for item in bound:
         if item.kind != "listing":
             continue
@@ -737,6 +737,10 @@ def offer_store_listings(inputs: Path, bound: list[Offered], lister: Callable,
         for row in csv.DictReader(io.StringIO((inputs / item.path.removeprefix("inputs/")).read_text(encoding="utf-8-sig")), delimiter="\t"):
             if row.get("archive"):
                 archives.add(str(row["archive"]))
+                if str(row.get("path") or "").casefold().endswith(validator.NESTED_ARCHIVE_EXTENSIONS):
+                    pair = (str(row["archive"]).casefold(), str(row["path"]).casefold())
+                    (expanded_members if row.get("disposition") == "expanded_archive" else unopened_members).add(pair)
+    unopened = {archive for archive, _path in unopened_members - expanded_members}
     urls = {}
     for path in sorted(inputs.glob("*/handoff.json")):
         handoff = json.loads(path.read_bytes())
@@ -766,7 +770,8 @@ def offer_store_listings(inputs: Path, bound: list[Offered], lister: Callable,
 
     for url, repository in sorted(urls.items()):
         name = _archive_name(url)
-        if url in existing_urls or name in archives:
+        supplement_nested = name.casefold() in unopened
+        if (url in existing_urls or name in archives) and not supplement_nested:
             continue
         try:
             result = lister(repository, accession, url)
@@ -784,6 +789,8 @@ def offer_store_listings(inputs: Path, bound: list[Offered], lister: Callable,
                    "installed_at": str(provenance.get("installed_at") or ""),
                    "version": str(provenance.get("version") or ""), "validators": provenance.get("validators") or {}}
         members = [{**row, "object_sha256": digest} for row in result["members"]]
+        if supplement_nested and not any(int(row.get("depth") or 0) > 1 for row in members):
+            continue
         if any(int(row.get("depth") or 0) > 0 for row in members):
             offer(f"{name}.members.tsv", members, [receipt])
         else:
