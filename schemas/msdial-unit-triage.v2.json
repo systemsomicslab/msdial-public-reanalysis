@@ -385,6 +385,8 @@
       "required": ["member_path", "reason", "detail", "confidence", "rationale"],
       "properties": {
         "member_path": {"type": "string", "minLength": 1},
+        "file": {"$ref": "#/$defs/polarity_file"},
+        "polarity_derivation": {"const": "not_derived_missing_file_fields"},
         "archive": {"type": ["string", "null"]},
         "reason": {
           "description": "needs_person (a member held for a person: the unit is not ready and asks), out_of_scope_ms1_only (with an ms1_only flag), ms1_only_no_msms (an MS1-only file, which carries no product-ion spectra, with the informational flag ms1_only_excluded), shared_content_unassigned (in a unit excluded as shared_content_unassigned) and polarity_switching (with its flag) are checked as on a row; no_sample_metadata is a raw file no Catalog row or mwTab Samples line names, left out with no question; out_of_scope is any other scope exclusion.",
@@ -411,6 +413,20 @@
         "confidence": {"$ref": "#/$defs/confidence"},
         "rationale": {"$ref": "#/$defs/rationale"},
         "rule_id": {"$ref": "#/$defs/rule_id"}
+      }
+    },
+    "polarity_file": {
+      "description": "Optional file fields for a member held specifically for polarity switching; no inferred role or acquisition is fabricated by derivation.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role", "ion_mode", "chromatography", "acquisition_mode", "basis", "evidence"],
+      "properties": {
+        "role": {"enum": ["sample", "qc", "blank", "other", "unknown"]},
+        "ion_mode": {"const": "switching"},
+        "chromatography": {"$ref": "#/$defs/chromatography"},
+        "acquisition_mode": {"$ref": "#/$defs/acquisition_mode"},
+        "basis": {"enum": ["declared", "inferred"]},
+        "evidence": {"type": "array", "minItems": 1, "items": {"$ref": "#/$defs/evidence"}}
       }
     },
     "child": {

@@ -18,6 +18,12 @@ mzData remains unsupported. Only one encoding per sample is kept. `format_choice
 encodings, not conversion alone. This does not grant download, conversion or execution approval.
 
 ## 1. Division of labour
+From skill 1.8.0 / expander 1.4.0, a member held for polarity switching can carry optional file fields and evidence.
+Only described members are promoted to a polarity child's added_members. Undescribed members remain excluded with
+`polarity_derivation: not_derived_missing_file_fields`; no role or acquisition is fabricated. This permits an
+added-members-only QC/pool child when all sample rows are confidently MS1-only. Interactive's existing rule still
+does not admit added members beside kept Catalog rows. Rows-only child bytes are unchanged.
+
 
 | Who | Decides | Recorded as |
 |---|---|---|
@@ -335,7 +341,7 @@ launched the agent (`scripts/run-triage-agent.py`), from the harness's own trans
     {"role": "metadata_text", "path": "inputs/AN004552.mwtab.txt", "sha256": "...", "bytes": 0,
      "source_url": "https://www.metabolomicsworkbench.org/rest/study/analysis_id/AN004552/mwtab/txt"}
   ],
-  "skill": {"name": "msdial-unit-triage", "version": "1.7.0", "path": ".claude/skills/msdial-unit-triage/SKILL.md",
+  "skill": {"name": "msdial-unit-triage", "version": "1.8.0", "path": ".claude/skills/msdial-unit-triage/SKILL.md",
             "sha256": "...", "repo_commit": "<40 hex>"},
   "wrapper": {"path": "scripts/run-triage-agent.py", "sha256": "...", "repo_commit": "<40 hex, or null>"},
   "prompt": {"template_path": "prompts/unit-triage-task.v2.md", "template_sha256": "...",
@@ -362,7 +368,7 @@ launched the agent (`scripts/run-triage-agent.py`), from the harness's own trans
                "script": {"path": "scripts/triage-digest.py", "version": "1.1.0", "sha256": "...",
                           "repo_commit": "<40 hex>"}},
     "context": {"decided_at": "<finished_at>", "model": "claude-opus-5-5", "agent": "claude-code",
-                "skill_version": "1.7.0", "purpose": null}
+                "skill_version": "1.8.0", "purpose": null}
   }
 }
 ```

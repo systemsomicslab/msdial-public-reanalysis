@@ -53,7 +53,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-EXPANDER_VERSION = "1.3.0"
+EXPANDER_VERSION = "1.4.0"
 SPEC_SCHEMA_ID = "msdial-unit-triage-spec.v1"
 PAYLOAD_SCHEMA_ID = "msdial-unit-triage.v2"
 SKILL_NAME = "msdial-unit-triage"
@@ -615,6 +615,9 @@ class Expander:
                 self.find("X-SCHEMA", f"{where} is kept but cites no evidence")
         elif "shared_reason" in disposition or "child" in disposition:
             self.find("X-SCHEMA", f"{where}: child and shared_reason are for a kept group")
+        if disposition.get("exclude") == "polarity_switching" and file:
+            if file.get("ion_mode") != "switching" or not evidence:
+                self.find("X-SCHEMA", f"{where}: described polarity-held members need switching ion mode and evidence")
 
     # -- the item table --------------------------------------------------------------------------------------------
     def expand(self) -> dict[str, bytes]:
@@ -970,9 +973,14 @@ class Expander:
                 note(item.rule.id, "kept_paths", path)
             else:
                 reason, owner, detail, confidence, rationale = self._exclusion(item.rule, unit, False)
-                excluded_members.append({"member_path": path, "archive": self.listing.archive.get(item.key or ""),
-                                         "reason": reason, "belongs_to_unit": owner, "detail": detail,
-                                         "confidence": confidence, "rationale": rationale, "rule_id": item.rule.id})
+                excluded = {"member_path": path, "archive": self.listing.archive.get(item.key or ""),
+                            "reason": reason, "belongs_to_unit": owner, "detail": detail,
+                            "confidence": confidence, "rationale": rationale, "rule_id": item.rule.id}
+                if reason == "polarity_switching" and item.rule.file:
+                    fields = dict(item.rule.file)
+                    fields["evidence"] = self._evidence(item.rule, {"member_path": path, **fields}, None, unit)
+                    excluded["file"] = fields
+                excluded_members.append(excluded)
 
         def refs(groups: list[str] | None, where: str, *, kept_only: bool = False) -> dict[str, Any]:
             if not groups:
