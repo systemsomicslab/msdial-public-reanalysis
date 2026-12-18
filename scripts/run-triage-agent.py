@@ -519,6 +519,20 @@ class InteractiveLister:
             return error.as_result()
 
 
+class InteractiveStoreLister:
+    """Read the approved local store, never download or mutate it; CRC byte reads require opt-in."""
+
+    def __init__(self, root: Path | None, workspace: Path, *, compute_crc32: bool = False) -> None:
+        self.root, self.workspace, self.compute_crc32 = root, workspace, compute_crc32
+
+    def __call__(self, repository: str, accession: str, url: str) -> dict[str, Any]:
+        if self.root is not None and str(self.root) not in sys.path:
+            sys.path.insert(0, str(self.root))
+        from msdial_app.download_store import store_listing  # noqa: PLC0415
+
+        return store_listing(self.workspace, repository, accession, url, compute_crc32=self.compute_crc32)
+
+
 def fetch_text(url: str, timeout: float = 60.0) -> bytes:
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - a fixed https URL
@@ -553,7 +567,7 @@ _SIDECARS = (("sample_table_path", "samples.json", "samples"), ("file_manifest_p
 
 
 def prepare_inputs(accession: str, staging: Path, final_inputs: Path, catalog: Any, lister: Callable | None,
-                   fetcher: Callable[[str], bytes] | None) -> Preparation:
+                   fetcher: Callable[[str], bytes] | None, *, store_lister: Callable | None = None) -> Preparation:
     """Write the accession's inputs into `staging` (later moved to `final_inputs`, the path the copies' sidecar paths
     name). Nothing here downloads raw data or writes to the Catalog beyond its handoff files."""
     notes: list[str] = []
@@ -650,7 +664,11 @@ def prepare_inputs(accession: str, staging: Path, final_inputs: Path, catalog: A
             "last_modified": provenance.get("last_modified"),
             "range_bytes_read": _int_or_none(provenance.get("bytes_fetched")),
         }}))
-    if not archives:
+    if store_lister is not None:
+        added, store_notes = offer_store_listings(staging, offered, store_lister, accession)
+        offered.extend(added)
+        notes.extend(store_notes)
+    if not archives and not any(item.kind == "listing" for item in offered):
         notes.append("the handoffs name no zip archive; no listing is offered and the validator holds")
     return Preparation(accession, units, offered, notes)
 
@@ -694,6 +712,102 @@ def _listing_tsv(archive: str, members: list[dict[str, Any]]) -> bytes:
             continue
         writer.writerow([archive, member.get("path"), int(member.get("size") or 0), str(member.get("crc32") or "").upper()])
     return buffer.getvalue().encode("utf-8")
+
+
+def _store_listing_tsv(members: list[dict[str, Any]]) -> bytes:
+    buffer = io.StringIO()
+    fields = ("archive", "path", "size", "crc32", "crc32_source", "type", "depth", "disposition", "object_sha256")
+    writer = csv.DictWriter(buffer, fieldnames=fields, delimiter="\t", lineterminator="\n", extrasaction="ignore")
+    writer.writeheader()
+    for member in members:
+        writer.writerow({key: member.get(key, "") for key in fields})
+    return buffer.getvalue().encode("utf-8")
+
+
+def offer_store_listings(inputs: Path, bound: list[Offered], lister: Callable,
+                         accession: str) -> tuple[list[Offered], list[str]]:
+    """Supplement, never replace, the listings already offered or bound to an accession."""
+    existing_urls, archives, unopened_members, expanded_members = set(), set(), set(), set()
+    for item in bound:
+        if item.kind != "listing":
+            continue
+        retrieval = item.provenance.get("retrieval") or {}
+        existing_urls.add(retrieval.get("url"))
+        existing_urls.update(obj.get("url") for obj in retrieval.get("objects") or [])
+        for row in csv.DictReader(io.StringIO((inputs / item.path.removeprefix("inputs/")).read_text(encoding="utf-8-sig")), delimiter="\t"):
+            if row.get("archive"):
+                archives.add(str(row["archive"]))
+                if str(row.get("path") or "").casefold().endswith(validator.NESTED_ARCHIVE_EXTENSIONS):
+                    pair = (str(row["archive"]).casefold(), str(row["path"]).casefold())
+                    (expanded_members if row.get("disposition") == "expanded_archive" else unopened_members).add(pair)
+    unopened = {archive for archive, _path in unopened_members - expanded_members}
+    urls = {}
+    for path in sorted(inputs.glob("*/handoff.json")):
+        handoff = json.loads(path.read_bytes())
+        scope = handoff.get("download_scope") or {}
+        for item in [*(handoff.get("files") or []), *(scope.get("bundle_urls") or []), *(scope.get("objects") or [])]:
+            url = str(item.get("download_url") or item.get("url") or "")
+            if url:
+                urls[url] = str(handoff.get("repository") or "")
+    additions, notes, loose, receipts = [], [], [], []
+
+    def offer(name, members, objects):
+        data, extra = release_safe_text(_store_listing_tsv(members))
+        if data is None:
+            raise WrapperError("the store listing could not be made portable; nothing is offered")
+        target = inputs / name
+        if target.exists():
+            token = sha256_bytes(json.dumps(objects, sort_keys=True).encode("utf-8"))[:12]
+            target = inputs / f"{Path(name).stem}-{token}.tsv"
+        if target.exists():
+            raise WrapperError("a supplementary store listing already exists; bound evidence is never overwritten")
+        target.write_bytes(data)
+        retrieval = {"method": "download_store", "tool": "msdial_app.download_store.store_listing " +
+                     str(objects[0].get("version") or "unknown"), "objects": objects}
+        if len(objects) == 1:
+            retrieval.update(url=objects[0]["url"], object_sha256=objects[0]["sha256"])
+        additions.append(Offered(f"inputs/{target.name}", "listing", None, {**extra, "retrieval": retrieval}))
+
+    for url, repository in sorted(urls.items()):
+        name = _archive_name(url)
+        supplement_nested = name.casefold() in unopened
+        if (url in existing_urls or name in archives) and not supplement_nested:
+            continue
+        try:
+            result = lister(repository, accession, url)
+        except Exception as error:  # noqa: BLE001 - an unavailable store keeps the existing hold
+            notes.append(f"{name}: store listing unavailable ({type(error).__name__}); no listing offered")
+            continue
+        if not result.get("ok") or not isinstance(result.get("members"), list):
+            notes.append(f"{name}: store listing refused ({result.get('reason') or 'unknown'}); no listing offered")
+            continue
+        provenance = result.get("provenance") or {}
+        digest = provenance.get("sha256")
+        if not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise WrapperError("a store listing supplied no object SHA-256")
+        receipt = {"url": url, "sha256": digest, "object_id": str(provenance.get("object_id") or ""),
+                   "installed_at": str(provenance.get("installed_at") or ""),
+                   "version": str(provenance.get("version") or ""), "validators": provenance.get("validators") or {}}
+        members = [{**row, "object_sha256": digest} for row in result["members"]]
+        if supplement_nested and not any(int(row.get("depth") or 0) > 1 for row in members):
+            continue
+        if any(int(row.get("depth") or 0) > 0 for row in members):
+            offer(f"{name}.members.tsv", members, [receipt])
+        else:
+            loose.extend(members)
+            receipts.append(receipt)
+    if receipts:
+        seen = {}
+        unique = {}
+        for row in loose:
+            key = str(row.get("path") or "").casefold()
+            identity = (row.get("size"), row.get("crc32"), row.get("object_sha256"))
+            if key in seen and seen[key] != identity:
+                raise WrapperError("different store objects claim the same deposit path")
+            seen[key] = identity
+            unique.setdefault(key, row)
+        offer(f"{accession}.objects.tsv", [unique[key] for key in sorted(unique)], receipts)
+    return additions, notes
 
 
 # ---------------------------------------------------------------------------------------------- the MCP servers
@@ -1462,6 +1576,7 @@ class Ports:
     code: CodeSnapshot
     probe: Callable[[Mapping[str, Any]], dict[str, Any]] = probe_mcp
     harness: str | None = None  # `claude --version`, read once before any accession is prepared
+    store_lister: Callable[[str, str, str], dict[str, Any]] | None = None
 
 
 @dataclass
@@ -1611,7 +1726,8 @@ def _first_triage(accession: str, triage_dir: Path, session_root: Path, stamp: s
         return summary
     final_inputs = triage_dir / "inputs"
     staging = triage_dir / f".inputs-{stamp}"
-    preparation = prepare_inputs(accession, staging, final_inputs, ports.catalog, ports.lister, ports.fetcher)
+    preparation = prepare_inputs(accession, staging, final_inputs, ports.catalog, ports.lister, ports.fetcher,
+                                 **({"store_lister": ports.store_lister} if ports.store_lister is not None else {}))
     if final_inputs.exists():
         aside = long_path(options.session_root) / accession / f"superseded-inputs-{stamp}"
         aside.parent.mkdir(parents=True, exist_ok=True)
@@ -1892,7 +2008,8 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
             source = triage_dir / bound
             if not bound.startswith("inputs/") or not source.is_file() or sha256_bytes(source.read_bytes()) != item.get("sha256"):
                 raise WrapperError(f"{path.name}'s record binds {bound}, which is not there as it was bound")
-            offered.setdefault(bound, Offered(bound, "digest" if item.get("role") == "triage_digest" else "bound", None, {}))
+            kind = "digest" if item.get("role") == "triage_digest" else "listing" if item.get("role") == "archive_listing" else "bound"
+            offered.setdefault(bound, Offered(bound, kind, None, {"retrieval": item.get("retrieval") or {}}))
         folder.mkdir(parents=True)
         if header is not None:
             (folder / "header.json").write_bytes(header)
@@ -1920,6 +2037,26 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
     prior_spec = Offered(f"inputs/spec.r{spec_number}/previous.spec.json", "prior_spec", None,
                          {"source": f"{previous_spec.name} (sha256 {sha256_bytes(previous_spec.read_bytes())})"})
     offered[prior_spec.path] = prior_spec
+    store_digest = None
+    code_dir = ports.code.materialise(long_path(session_root) / "code")
+    if ports.store_lister is not None:
+        added, notes = offer_store_listings(inputs_dir, list(offered.values()), ports.store_lister, accession)
+        summary["notes"].extend(notes)
+        for item in added:
+            offered[item.path] = item
+        if added:
+            digest_script = load_module(code_dir, DIGEST_PATH)
+            digest_path = spec_folder / "digest.md"
+            input_files = {item.path.removeprefix("inputs/"): (triage_dir / item.path).read_bytes()
+                           for item in offered.values()}
+            data = digest_script.build_digest_from_files(input_files)
+            if curated._holds_absolute_path(data):
+                raise WrapperError("the supplemented digest would hold an absolute path")
+            digest_path.write_bytes(data)
+            name = f"inputs/spec.r{spec_number}/digest.md"
+            offered[name] = Offered(name, "digest", None, {"source": DIGEST_SOURCE})
+            store_digest = {"path": name, "sha256": sha256_bytes(data),
+                            "script": ports.code.identity(DIGEST_PATH, str(digest_script.DIGEST_VERSION))}
     units = [item["unit"] for item in plan]
     summary["units"] = units
     purpose = options.analysis_purpose or next((str(p["purpose"]) for p in plan if p["purpose"]), None)
@@ -1932,7 +2069,6 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
                            spec_name=spec_name, previous_spec=f"../{prior_spec.path}", revisions=bullets)
     for item in plan:
         (inputs_dir / item["unit"] / f"r{item['number']}" / "prompt.md").write_bytes(prompt)
-    code_dir = ports.code.materialise(long_path(session_root) / "code")
     session = _prepare_session(session_root, inputs_dir, list(offered.values()), [], prompt, ports, options, summary,
                                code_dir)
     if options.dry_run:
@@ -1960,7 +2096,9 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
                                "settles", "a revision session is accepted whole or not at all"]
         summary["status"] = "refused"
         return summary
-    if base_record is not None and isinstance((base_record.get("derivation") or {}).get("digest"), dict):
+    if store_digest is not None:
+        derivation["digest"] = store_digest
+    elif base_record is not None and isinstance((base_record.get("derivation") or {}).get("digest"), dict):
         derivation["digest"] = base_record["derivation"]["digest"]
     files: list[tuple[str, bytes]] = []
     if result.transcript_file is not None:
@@ -1975,9 +2113,14 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
                 _input_entry(p["entry"], "review_entry", triage_dir, p["entry"].provenance["source"]),
                 _input_entry(prior_spec, "prior_decision", triage_dir, prior_spec.provenance["source"])]
         named = {item["path"] for item in own}
-        own += [_input_entry(item, "raw_header_facts" if item.kind == "raw_header_facts" else "other",
-                             triage_dir, item.provenance.get("source") or None)
-                for path, item in offered.items() if path not in named]
+        for path, item in offered.items():
+            if path in named:
+                continue
+            role = {"raw_header_facts": "raw_header_facts", "listing": "archive_listing", "digest": "triage_digest"}.get(item.kind, "other")
+            entry = _input_entry(item, role, triage_dir, item.provenance.get("source") or None)
+            if item.kind == "listing":
+                entry["retrieval"] = item.provenance["retrieval"]
+            own.append(entry)
         calls, call_files = stored_calls(result.transcript, f"inputs/{unit}/r{number}/calls")
         record = build_record(unit_id=unit, accession=accession, payload_name=f"{unit}.r{number}.json", data=data,
                               supersedes=p["decision"], inputs=own, code=ports.code,
@@ -2074,7 +2217,9 @@ def default_ports(args: argparse.Namespace) -> Ports:
                        if str(a).endswith(".py")), None)
         interactive = str(script.parent.parent) if script else None
     return Ports(catalog=LocalCatalog(Path(database)), lister=InteractiveLister(Path(interactive) if interactive else None),
-                 fetcher=fetch_text, servers=servers, claude=find_claude(args.claude), code=code_from_head())
+                 fetcher=fetch_text, servers=servers, claude=find_claude(args.claude), code=code_from_head(),
+                 store_lister=InteractiveStoreLister(Path(interactive) if interactive else None, args.download_store_root,
+                    compute_crc32=args.compute_store_crc32) if args.download_store_root else None)
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -2101,6 +2246,8 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument("--mcp-config", type=Path, help='{"mcpServers": {...}} (default: ~/.claude.json user scope)')
     parser.add_argument("--catalog-database", help="the Catalog sqlite (default: the catalog server's configuration)")
     parser.add_argument("--interactive-root", help="the MS-DIAL Interactive checkout whose listing code is used")
+    parser.add_argument("--download-store-root", type=Path, help="read-only workspace root containing already-downloaded accession stores")
+    parser.add_argument("--compute-store-crc32", action="store_true", help="opt in to reading local object/tree bytes for missing CRC32 keys; default metadata only")
     parser.add_argument("--session-root", type=Path, help="where session folders go (default: <campaign dir>/triage-sessions)")
     parser.add_argument("--redact-term", action="append", default=[], help="a word removed from records (repeatable)")
     args = parser.parse_args(argv)
