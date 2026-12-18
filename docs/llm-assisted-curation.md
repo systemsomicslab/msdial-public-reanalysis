@@ -105,7 +105,10 @@ payloads:
   the transcript names, the skill version at the commit) and every resolved `member_path`. A group one unit keeps
   appears in every other unit as `belongs_to_other_unit`, detail "Kept by A (group G01).", rationale "Belongs to A:
   <the group's rationale>". Each item carries `rule_id` (its group or exception), and each payload `derivation`
-  (`spec`, `spec_sha256`, `expander_version`). The expander refuses a spec, and the wrapper the whole session, on any
+  (`spec`, `spec_sha256`, `expander_version`). From expander 1.3.0, an exception naming a group counts as that
+  group's member for hit counts and unit-level flag/question references, while retaining its own `rule_id` and
+  disposition. A truly empty group is still refused; an exception without a group is unchanged.
+  The expander refuses a spec, and the wrapper the whole session, on any
   finding: `X-SCHEMA` (an empty match, row target or override is one: there is no catch-all), `X-UNITS`,
   `X-UNKNOWN-REF`, an exception that is not one item (`X-EXCEPTION`: a row target by `index`, which is per unit,
   without exactly one `unit`, or one that covers two rows of a unit's table), a row or raw-like member no group covers
