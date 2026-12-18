@@ -2170,6 +2170,12 @@ def lineage(decision_id: str, supersedes: dict[str, str | None], log: list[dict[
     return found
 
 
+def resolved_answer_codes(codes: Iterable[str]) -> set[str]:
+    """The legacy scope question and the ms1_only flag express the same person's decision."""
+    codes = set(codes)
+    return codes | ({"ms1_only"} if "scope_ms1_only" in codes else set())
+
+
 def answered_codes(decision_id: str, payload: dict[str, Any], supersedes: dict[str, str | None],
                    log: list[dict[str, Any]]) -> set[str]:
     """The question codes a named person answered for this payload or one it supersedes (review-log person_answer
@@ -2180,7 +2186,7 @@ def answered_codes(decision_id: str, payload: dict[str, Any], supersedes: dict[s
              and str(e.get("question_code") or "").strip()}
     if payload.get("schema") != SCHEMA_V2_ID:
         codes |= {str(a.get("code")) for a in payload.get("person_answers", []) if str(a.get("by") or "").strip()}
-    return codes
+    return resolved_answer_codes(codes)
 
 
 def _blocking(payload: dict[str, Any] | None) -> set[str]:
@@ -2223,7 +2229,7 @@ def check_revision(report: "Report", unit: str, path: Path, decision_id: str, pa
             continue
         # A flag the revision still carries is not dropped, even where a later skill no longer counts it as blocking.
         dropped = _blocking(payloads[sha][1]) - _codes(payload)
-        for code in sorted(dropped - cited):
+        for code in sorted(dropped - resolved_answer_codes(cited)):
             report.add("error", "T-REVISION", unit, f"{path.name} drops the blocking flag {code} that "
                        f"{payloads[sha][0].name} carried, but no revision entry of the review log cites a person's answer "
                        f"to {code} as its cause; a flag is cleared by a person, not by a revision")
@@ -2291,9 +2297,12 @@ def validate(
     listing_files: Iterable[Path] | None = None,
     payload_only: bool = False,
     polarity_split: Iterable[Path] = (),
+    preview_answered_codes: Mapping[str, Iterable[str]] | None = None,
 ) -> Report:
     """The accession's triage files as a set, with their decision records and review log.
 
+    `preview_answered_codes` is trusted wrapper context for a payload-only in-session check. It is not accepted in
+    full validation, where only the verified review log/decision lineage supplies answers.
     `code_root` is the released code (SKILL.md, the prompt templates) read in place of git at each record's repo_commit;
     `bundle` the release bundle the directory sits in (found on its own when <triage dir>/../../release-index.json
     exists), through whose index projected inputs are checked. `listing_files` are the files `listings` were read from
@@ -2302,6 +2311,8 @@ def validate(
     spec check, scripts/triage-spec-server.py): no decision record, transcript, context or revision check runs. `polarity_split` names polarity-split children (the CLI's
     --polarity-split; POLARITY SPLIT above), each checked in place of its parent's payload once the parent's own file,
     record and revision are checked."""
+    if preview_answered_codes is not None and not payload_only:
+        raise ValueError("Preview answer codes are allowed only in a payload-only check, never full validation")
     report = Report()
     triage_dir = Path(triage_dir)
     if bundle is None:
@@ -2404,6 +2415,8 @@ def validate(
         if not payload_only:
             check_record(report, unit, triage_dir, path, raw, data, provenance)
         answered[unit] = answered_codes(decision_id, data, supersedes, log)
+        if preview_answered_codes is not None:
+            answered[unit] |= resolved_answer_codes(preview_answered_codes.get(unit, ()))
         if schema_id == SCHEMA_V2_ID and not payload_only:
             check_revision(report, unit, path, decision_id, data, payloads, supersedes, log, all_files.get(unit, []))
         if unit in split_children:

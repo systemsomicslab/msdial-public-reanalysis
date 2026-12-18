@@ -348,7 +348,7 @@ launched the agent (`scripts/run-triage-agent.py`), from the harness's own trans
     {"role": "metadata_text", "path": "inputs/AN004552.mwtab.txt", "sha256": "...", "bytes": 0,
      "source_url": "https://www.metabolomicsworkbench.org/rest/study/analysis_id/AN004552/mwtab/txt"}
   ],
-  "skill": {"name": "msdial-unit-triage", "version": "2.0.0", "path": ".claude/skills/msdial-unit-triage/SKILL.md",
+  "skill": {"name": "msdial-unit-triage", "version": "2.1.0", "path": ".claude/skills/msdial-unit-triage/SKILL.md",
             "sha256": "...", "repo_commit": "<40 hex>"},
   "wrapper": {"path": "scripts/run-triage-agent.py", "sha256": "...", "repo_commit": "<40 hex, or null>"},
   "prompt": {"template_path": "prompts/unit-triage-task.v2.md", "template_sha256": "...",
@@ -375,7 +375,7 @@ launched the agent (`scripts/run-triage-agent.py`), from the harness's own trans
                "script": {"path": "scripts/triage-digest.py", "version": "1.1.0", "sha256": "...",
                           "repo_commit": "<40 hex>"}},
     "context": {"decided_at": "<finished_at>", "model": "claude-opus-5-5", "agent": "claude-code",
-                "skill_version": "2.0.0", "purpose": null}
+                "skill_version": "2.1.0", "purpose": null}
   }
 }
 ```
@@ -1509,6 +1509,13 @@ when several units are revised together. Cite them as `raw_header` only in `post
 From skill 2.0.0 / expander 1.6.0, an optional per-unit spec `phase` defaults to the existing top-level
 phase. A header-caused revision advances only the named unit to `post_preflight`, preserving siblings' phases.
 X-SCOPE and T-SPEC replay still compare every other field of unrevised units; the exception is not a scope waiver.
+
+From skill 2.1.0, the wrapper supplies the in-session spec checker only the revised units' answered-code sets,
+computed from the hash-checked review-log chain and each current decision's lineage. They live in a SHA-bound
+private harness file, never the offered inputs: no previous answer text, operator name or whole log is shared.
+This affects only payload-only preview; passing preview answers to full validation refuses. Post-commit T-STATUS
+and T-REVISION still use the actual log. One `scope_ms1_only` answer also covers `ms1_only`, including when the
+corresponding revision drops that flag; no other code is aliased or settled.
 
 Conservative defaults: an answer to `triage_header_disagreement` does not settle `folder_header_disagreement`
 (T-HEADER) or `ms1_only`. Each needs a separate person answer; header facts do not authorize clearing either flag.

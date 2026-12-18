@@ -1016,21 +1016,29 @@ def ancestor_problems(path: Path) -> tuple[list[str], list[dict[str, str]]]:
     return problems, files
 
 
-def spec_server_config(code_dir: Path, inputs: Path, out: Path, work: Path, skill_version: str) -> dict[str, Any]:
+def spec_server_config(code_dir: Path, inputs: Path, out: Path, work: Path, skill_version: str,
+                       answer_context: tuple[Path, str] | None = None) -> dict[str, Any]:
     """The spec check server of one session (scripts/triage-spec-server.py from the session's code tree)."""
     return {"type": "stdio", "command": sys.executable,
             "args": ["-I", str(code_dir / SPEC_SERVER_PATH), "--inputs", str(inputs), "--out", str(out), "--work", str(work),
-                     "--skill-version", skill_version]}
+                     "--skill-version", skill_version, *(["--answered-codes", str(answer_context[0]),
+                     "--answered-codes-sha256", answer_context[1]] if answer_context else [])]}
 
 
 def build_session(root: Path, code: CodeSnapshot, triage_inputs: Path, offered: list[Offered],
                   servers: Mapping[str, Mapping[str, Any]], claude: list[str], model: str | None,
                   probe: Callable[[Mapping[str, Any]], dict[str, Any]], effort: str | None = None,
-                  code_dir: Path | None = None) -> Session:
+                  code_dir: Path | None = None, *, revision_answers: Mapping[str, list[str]] | None = None) -> Session:
     root = long_path(root)
     work, inputs, out, harness = root / "work", root / "inputs", root / "out", root / "harness"
     for folder in (work, inputs, out, harness):
         folder.mkdir(parents=True, exist_ok=False)
+    answer_context = None
+    if revision_answers is not None:
+        data = curated.canonical_json({"schema": "msdial-triage-preview-answers.v1", "answered_codes": revision_answers})
+        path = harness / "revision-answers.json"
+        path.write_bytes(data)
+        answer_context = (path, sha256_bytes(data))
     skill = work / SKILL_PATH
     skill.parent.mkdir(parents=True)
     skill.write_bytes(code.skill)
@@ -1050,7 +1058,7 @@ def build_session(root: Path, code: CodeSnapshot, triage_inputs: Path, offered: 
     if SPEC_SERVER in wanted:
         if code_dir is None:
             raise WrapperError(f"the skill allows {SPEC_SERVER}, but no code tree was written for it")
-        servers = {**servers, SPEC_SERVER: spec_server_config(long_path(code_dir), inputs, out, work, code.skill_version)}
+        servers = {**servers, SPEC_SERVER: spec_server_config(long_path(code_dir), inputs, out, work, code.skill_version, answer_context)}
     missing = [name for name in wanted if name not in servers]
     if missing:
         raise WrapperError(f"no configuration for the MCP server(s) the skill allows: {', '.join(missing)}")
@@ -1831,9 +1839,10 @@ def expand_session(session: Session, result: SessionResult, code_dir: Path, inpu
 
 
 def _prepare_session(session_root: Path, triage_inputs: Path, offered: list[Offered], notes: list[str], prompt: bytes,
-                     ports: Ports, options: Options, summary: dict[str, Any], code_dir: Path | None = None) -> Session:
+                     ports: Ports, options: Options, summary: dict[str, Any], code_dir: Path | None = None, *,
+                     revision_answers: Mapping[str, list[str]] | None = None) -> Session:
     session = build_session(session_root, ports.code, triage_inputs, offered, ports.servers, ports.claude, options.model,
-                            ports.probe, options.effort, code_dir)
+                            ports.probe, options.effort, code_dir, revision_answers=revision_answers)
     (session.harness / "prompt.md").write_bytes(prompt)
     launch_plan = {"argv": session.argv, "cwd": str(session.work), "env_set": SESSION_ENV,
                    "settings": SESSION_SETTINGS, "denied_tools": session.denied, "servers": session.servers,
@@ -1908,6 +1917,7 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
     base_record: dict[str, Any] | None = None
     header_sources: list[tuple[Path, str]] = []
     derivation_sources: list[tuple[Path, str]] = []
+    revision_answers: dict[str, list[str]] = {}
     for unit, seq in sorted(options.revise.items()):
         path = curated.payload_path(triage_dir, unit)
         if path is None:
@@ -1931,6 +1941,7 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
             raise WrapperError(f"review log entry {seq} is a {cause.get('kind')}; a revision is caused by a person_answer "
                                "or a validator_verdict")
         lineage = validator.lineage(decision, supersedes, log)
+        revision_answers[unit] = sorted(validator.answered_codes(decision, current[unit], supersedes, log))
         if cause.get("decision_id") not in lineage:
             raise WrapperError(f"review log entry {seq} is about another decision than {path.name} or one it supersedes")
         used = [e for e in log if e.get("kind") == "revision" and isinstance(e.get("cause"), dict)
@@ -2070,7 +2081,7 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
     for item in plan:
         (inputs_dir / item["unit"] / f"r{item['number']}" / "prompt.md").write_bytes(prompt)
     session = _prepare_session(session_root, inputs_dir, list(offered.values()), [], prompt, ports, options, summary,
-                               code_dir)
+                               code_dir, revision_answers=revision_answers)
     if options.dry_run:
         summary["status"] = "prepared"
         return summary

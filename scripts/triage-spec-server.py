@@ -4,7 +4,8 @@ run-triage-agent.py launches it (from the code at HEAD, written beside the sessi
 session, so the agent can check its spec before it answers, in one cheap turn instead of a revision session. The tool
 expands the spec (scripts/expand-triage-spec.py) over the session's inputs and runs validate-triage.py's payload checks
 on the result (--payload-only: no record, transcript or context check), in memory, and returns at most 30 findings with
-per-unit counts. It reads only the session's inputs and output folders, writes nothing there, and never calls the
+per-unit counts. It reads the session's inputs/output and optional SHA-bound wrapper-only answer codes, never a review
+log or earlier answer text; it writes nothing there and never calls the
 network. Its calls and results are recorded and hashed with every other tool call (validate-triage.py T-TOOLS); it
 checks structure and payload consistency, while what the evidence means still goes to a person.
 
@@ -18,6 +19,7 @@ checks it after the session.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -66,7 +68,27 @@ def _inside(path: Path, root: Path) -> bool:
     return target.startswith(base.rstrip("\\/") + os.sep)
 
 
-def check(spec_file: str, inputs: Path, out: Path, work: Path | None, skill_version: str) -> dict[str, Any]:
+def read_answer_codes(path: Path | None, expected_sha256: str | None) -> dict[str, list[str]] | None:
+    """Read only wrapper-generated codes, never a review log or the model's proposed answers."""
+    if path is None and expected_sha256 is None:
+        return None
+    if path is None or expected_sha256 is None:
+        raise ValueError("Preview answer context needs both a file and its SHA-256")
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != expected_sha256:
+        raise ValueError("Preview answer context changed")
+    value = json.loads(data)
+    if not isinstance(value, dict) or set(value) != {"schema", "answered_codes"} or value["schema"] != "msdial-triage-preview-answers.v1":
+        raise ValueError("Invalid preview answer context")
+    codes = value["answered_codes"]
+    if not isinstance(codes, dict) or any(not isinstance(unit, str) or not isinstance(items, list)
+            or any(not isinstance(code, str) or not code for code in items) for unit, items in codes.items()):
+        raise ValueError("Preview answer context contains something other than unit/code lists")
+    return codes
+
+
+def check(spec_file: str, inputs: Path, out: Path, work: Path | None, skill_version: str, *,
+          preview_answered_codes: dict[str, list[str]] | None = None) -> dict[str, Any]:
     named = Path(spec_file)
     candidates = [named] if named.is_absolute() else [*([work / named] if work else []), out / named.name]
     path = next((p for p in candidates if p.is_file() and _inside(p, out)), None)
@@ -87,7 +109,7 @@ def check(spec_file: str, inputs: Path, out: Path, work: Path | None, skill_vers
             (directory / f"{unit}.json").write_bytes(data)
         listed = [m for tsv in sorted(inputs.glob("*.tsv")) for m in validator.read_listing(tsv)]
         catalog = validator.read_catalog(inputs) if any(inputs.glob("*/handoff.json")) else None
-        report = validator.validate(directory, catalog, listed, payload_only=True)
+        report = validator.validate(directory, catalog, listed, payload_only=True, preview_answered_codes=preview_answered_codes)
     found = [{"code": f.check, "level": f.level, "unit": f.unit, "message": f.message} for f in report.findings
              if f.level == "error" or (f.level == "hold" and f.check not in ("T-QUEUE",))]
     counts = {unit: {**counts, "status": report.unit_status.get(unit), "verdict": report.unit_verdict(unit)}
@@ -102,6 +124,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--work", type=Path)
     parser.add_argument("--skill-version", default="0.0.0")
+    parser.add_argument("--answered-codes", type=Path)
+    parser.add_argument("--answered-codes-sha256")
     args = parser.parse_args(argv)
     stdin = sys.stdin.buffer
     stdout = sys.stdout.buffer
@@ -136,7 +160,9 @@ def main(argv: list[str] | None = None) -> int:
                 continue
             arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
             try:
-                answer = check(str(arguments.get("spec_file") or ""), args.inputs, args.out, args.work, args.skill_version)
+                codes = read_answer_codes(args.answered_codes, args.answered_codes_sha256)
+                answer = check(str(arguments.get("spec_file") or ""), args.inputs, args.out, args.work, args.skill_version,
+                               preview_answered_codes=codes)
                 error = False
             except Exception as exc:  # noqa: BLE001 - the session gets the failure as a tool error, never a crash
                 answer = {"ok": False, "error": f"{type(exc).__name__}: {exc}",

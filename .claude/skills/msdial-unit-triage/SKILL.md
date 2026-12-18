@@ -13,7 +13,7 @@ allowed-tools:
 
 # MS-DIAL unit triage
 
-Skill version: **2.0.0**.
+Skill version: **2.1.0**.
 
 For a read-Unknown header with confirmed MS2, never silently infer its execution type. Follow
 [person-decided acquisition](../../../docs/person-decided-acquisition.md): raise `acquisition_unresolved`
@@ -285,6 +285,12 @@ tokens, extensions or top folders is refused unless it states why (`heterogeneou
 | `excluded` | left out by the policy of 2026-11-18 (`exclusion`: `no_product_ion_files`, `no_files`, `shared_content_unassigned`); keeps, asks and holds nothing | pass; the plan leaves it out (`triage_unit_excluded`) |
 
 ## What is checked
+
+For a revision, the in-session checker receives only the named units' answered codes from their existing
+decision lineage, computed by the wrapper. It does not receive earlier answer text or the review log. Do not
+reopen an already answered flag just because its answer predates the current cause, and never invent an answer
+for a code the check still reports. `scope_ms1_only` answers the `ms1_only` flag too; it does not answer any other
+scope or acquisition question. Full post-commit validation still verifies the original review log.
 
 The expander refuses a spec that leaves a row or a raw-like member uncovered or covered twice, matches with an empty
 predicate, names a group, unit or child that does not exist, has an exception that is not one item, keeps a row whose
