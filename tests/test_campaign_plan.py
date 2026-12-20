@@ -160,13 +160,15 @@ class PlanTests(unittest.TestCase):
         legacy.mkdir(parents=True)
         (legacy / "run-manifest.json").write_text("{}", encoding="utf-8")
 
-    def manifest(self, pool: str | None, replan: dict | None = None, **values) -> dict:
+    def manifest(self, pool: str | None, replan: dict | None = None, *, ic_capable=False, **values) -> dict:
         catalog = ports.read_only_catalog(self.database)
         try:
             return plan.build_manifest(
                 catalog, pool=pool, campaign_id=f"test-{pool or 'pilot'}", analysis_purpose="annotation",
                 workspace_root=self.workspace_root, raw_retention_policy="delete_after_validated_output",
-                pins={"catalog": {"version": "0.6.1"}, "libraries": []}, profile=None, campaign_policy=policy.CampaignPolicy(),
+                pins={"catalog": {"version": "0.6.1"}, "libraries": [],
+                      **({"interactive": {"person_decided_separation": True}} if ic_capable else {})},
+                profile=None, campaign_policy=policy.CampaignPolicy(),
                 class_decision=lambda unit_id: ports.decide_class(catalog, unit_id, "annotation"),
                 catalog_database=str(self.database), replan=replan, **values,
             )
@@ -450,7 +452,9 @@ class PlanTests(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(self.database)) as db, db:
             db.execute("UPDATE study SET repository=? WHERE accession=?", (repo, acc))
             db.execute("UPDATE analysis_unit SET chromatography=? WHERE unit_id=?", (ps.IC, uid))
-        manifest = self.manifest("acquisition_unknown")
+        with self.assertRaisesRegex(plan.PlanError, "campaign_person_decided_separation"):
+            self.manifest("acquisition_unknown")
+        manifest = self.manifest("acquisition_unknown", ic_capable=True)
         unit = next(u for u in manifest["units"] if u["unit_id"] == uid)
         self.assertEqual(unit["selection_basis"], "acquisition_unknown")
         self.assertEqual(unit["acquisition_mode"], "Unknown")
@@ -464,6 +468,46 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(next(u for u in released["units"] if u["unit_id"] == uid)[ps.FIELD], unit[ps.FIELD])
         unit[ps.FIELD]["answer"] = "altered"
         self.assertIn(f"Invalid person-decided separation for {uid}", plan.approval_problems(manifest, []))
+
+    def test_registered_ic_plan_and_authorization_consumed_by_interactive(self):
+        from campaign import person_separation as ps
+        if not ports.person_decided_separation():
+            self.skipTest("Requires the Interactive campaign separation consumer")
+        from msdial_app import mcp_server, person_separation as consumer
+        from msdial_app.campaign_authorization import CampaignAuthorization
+        from msdial_app.campaign_separation import validate_lease
+
+        self.assertEqual(Path(ps.__file__).read_bytes().replace(b"\r\n", b"\n"),
+                         Path(consumer.__file__).read_bytes().replace(b"\r\n", b"\n"))
+        self.assertTrue(ports.InteractivePort().capabilities()["person_decided_separation"])
+        self.assertTrue(ports.PinReader(console_path="", extractor_path="", libraries={}).code()
+                        ["interactive"]["person_decided_separation"])
+        for index, (repo, acc, uid) in enumerate(ps.UNITS):
+            add_unit(self.database, uid, acc, acquisition="Unknown", separation="Unknown",
+                     ion_mode="Both" if index >= 6 else "Negative", folders=((f"raw/{uid}.raw", "_FUNC001.DAT"),))
+            with contextlib.closing(sqlite3.connect(self.database)) as db, db:
+                db.execute("UPDATE study SET repository=? WHERE accession=?", (repo, acc))
+                db.execute("UPDATE analysis_unit SET chromatography=? WHERE unit_id=?", (ps.IC, uid))
+        manifest = self.manifest("acquisition_unknown", ic_capable=True)
+        path = self.root / "campaign-manifest.json"
+        digest = plan.write_manifest(path, manifest)
+        auth = plan.authorization_record(manifest, path, digest, approval_id="synthetic", approved_by="Fixture",
+                                         approved_at="2026-12-20T10:00:00Z", statement="synthetic only",
+                                         covers=["1", "3", "4", "split"])
+        approval = self.root / "synthetic.json"
+        approval.write_text(json.dumps(auth), encoding="utf-8")
+        for repo, acc, uid in ps.UNITS:
+            unit = next(u for u in manifest["units"] if u["unit_id"] == uid)
+            handoff = {"schema": "msdial-repository-reanalysis-handoff.v1", "repository": repo, "accession": acc,
+                       "analysis_unit_id": uid, "technical_settings": {k: unit[k] for k in (
+                           "separation", "acquisition_mode", "ion_mode", "chromatography")},
+                       "files": [{"path": "a.raw", "download_url": "https://example.invalid/a.raw", "size_bytes": 20}]}
+            project, _ = mcp_server._repository_inspection(
+                repo, acc, handoff, "", "", 0, campaign_authorization_path=str(approval),
+                raw_retention_policy=auth["raw_retention_policy"])
+            validate_lease(project, CampaignAuthorization.load(approval).validate(uid, 1), auth["raw_retention_policy"])
+            self.assertEqual((project["separation"], project["acquisition_mode"]), ("LC-MS", "Unknown"))
+            self.assertEqual(project["repository_metadata"]["person_decided_separation"]["request"], unit[ps.FIELD])
 
     def test_unlisted_ce_cannot_inject_a_person_separation(self):
         from campaign import person_separation as ps
@@ -489,7 +533,7 @@ class PlanTests(unittest.TestCase):
             with contextlib.closing(sqlite3.connect(self.database)) as db, db:
                 db.execute("UPDATE study SET repository=? WHERE accession=?", (repo, acc))
                 db.execute("UPDATE analysis_unit SET chromatography=? WHERE unit_id=?", (ps.IC, uid))
-        units = [u for u in self.manifest("acquisition_unknown")["units"] if ps.FIELD in u]
+        units = [u for u in self.manifest("acquisition_unknown", ic_capable=True)["units"] if ps.FIELD in u]
         self.assertCountEqual([u["unit_id"] for u in units], [row[2] for row in ps.UNITS[-2:]])
         for unit in units:
             self.assertEqual((unit["ion_mode"], unit["acquisition_mode"]), ("Both", "Unknown"))

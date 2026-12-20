@@ -1268,7 +1268,7 @@ PIN_IDENTITY = {
     # is, its bytes give the method its LBM cutoffs and every other template setting. A template the answers name is
     # one of the profile's libraries, held by the library pins (review 3).
     "template": ("sha256",),
-    "interactive": ("version", "commit", "dirty"),
+    "interactive": ("version", "commit", "dirty", "person_decided_separation"),
     "catalog": ("version", "commit", "dirty"),
     "gate": ("commit", "dirty"),
 }

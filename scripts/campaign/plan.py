@@ -2354,6 +2354,9 @@ def build_manifest(
     unsupported_reassignment = _person_reassignment_interactive_problem(pins, units)
     if unsupported_reassignment:
         raise PlanError(unsupported_reassignment)
+    separation_problem = _person_separation_interactive_problem(pins, units)
+    if separation_problem:
+        raise PlanError(separation_problem)
     included_ids = {unit["unit_id"] for unit in units}
     objects = [item for item in download["objects"] if set(item.get("selected_consumer_unit_ids") or []) & included_ids]
     totals = _totals(selected + outside, excluded, units, used_groups, objects)
@@ -2634,7 +2637,8 @@ def _curated_units(
         item["class_on_triaged_rows"] = dict(entry["class_on_triaged_rows"])
         if child is not None:
             item["ion_mode"] = str(child.get("ion_mode") or "").capitalize() or item["ion_mode"]
-            item["acquisition_mode"] = str(child.get("acquisition_mode") or "") or item["acquisition_mode"]
+            if person_separation.FIELD not in item:
+                item["acquisition_mode"] = str(child.get("acquisition_mode") or "") or item["acquisition_mode"]
         if split:
             # One polarity of a polarity-switching unit (2026-11-19): the parent and the sibling, for the summary, the
             # approval's polarity_split_planned and the runner's cross-unit check.
@@ -2670,6 +2674,17 @@ def _fragmentation_entry(reading: Mapping[str, Any]) -> dict[str, Any]:
         "stated_samples": int(reading.get("stated_samples") or 0), "stated_files": int(reading.get("stated_files") or 0),
         "detail": str(reading.get("detail") or ""),
     }
+
+
+def _person_separation_interactive_problem(pins: Mapping[str, Any], units: Iterable[Mapping[str, Any]]) -> str:
+    for unit in units:
+        if person_separation.FIELD not in unit:
+            continue
+        if (pins.get("interactive") or {}).get("person_decided_separation") is not True:
+            return "The frozen IC decision requires Interactive capability campaign_person_decided_separation."
+        if "person_decided_acquisition_request" in (unit.get("curated_selection") or {}):
+            return "A person-decided IC separation requires header-first acquisition."
+    return ""
 
 
 def person_acquisition_required(units: Iterable[Mapping[str, Any]]) -> bool:
@@ -2936,6 +2951,9 @@ def approval_problems(manifest: Mapping[str, Any], covers: Iterable[str]) -> lis
                     or unit.get("selection_basis") != "acquisition_unknown"):
                 problems.append(f"Invalid person-decided separation for {unit.get('unit_id')}")
     person_problem = _person_acquisition_interactive_problem(manifest.get("pins") or {}, manifest.get("units") or [])
+    separation_problem = _person_separation_interactive_problem(manifest.get("pins") or {}, manifest.get("units") or [])
+    if separation_problem:
+        problems.append(separation_problem)
     if person_problem:
         problems.append(person_problem)
     reassignment_problem = _person_reassignment_interactive_problem(
