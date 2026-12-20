@@ -14,6 +14,7 @@ from pathlib import Path
 from .person_acquisition import _read_evidence, canonical, relative_key, sha256
 
 REQUEST_FIELD = "person_member_reassignment_request"
+CAPABILITY = "campaign_person_member_reassignment"
 RULE = "member_reassigned_by_person_2026_12_20"
 _CODE = "name_token_disputed"
 _FIELDS = ("archive", "member_path", "sample_id", "role", "ion_mode", "chromatography")

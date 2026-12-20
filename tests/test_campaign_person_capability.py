@@ -19,18 +19,21 @@ import test_campaign_plan as plans
 from campaign import ledger, plan, ports
 
 
-CAPABILITY = "campaign_person_decided_acquisition"
-REQUEST = "person_decided_acquisition_request"
-
-
 class CapabilityTests(unittest.TestCase):
+    pin = "person_decided_acquisition"
+    marker = "PERSON_DECIDED_ACQUISITION_CAPABILITY"
+    capability = "campaign_person_decided_acquisition"
+    request = "person_decided_acquisition_request"
+    guard = "_person_acquisition_interactive_problem"
+    required = "person_acquisition_required"
+
     def test_probe_checks_exact_code_marker_not_release(self):
-        for marker, expected in ((None, False), (True, False), ("other", False), (CAPABILITY, True)):
+        for marker, expected in ((None, False), (True, False), ("other", False), (self.capability, True)):
             with self.subTest(marker=marker):
                 module = types.SimpleNamespace(__version__="99.99.99")
                 if marker is not None:
-                    module.PERSON_DECIDED_ACQUISITION_CAPABILITY = marker
-                self.assertIs(ports.person_decided_acquisition(module), expected)
+                    setattr(module, self.marker, marker)
+                self.assertIs(getattr(ports, self.pin)(module), expected)
 
     def test_person_log_extensions_are_optional_not_required_fields(self):
         from campaign import curated
@@ -45,23 +48,23 @@ class CapabilityTests(unittest.TestCase):
 
         port = ports.InteractivePort()
         reader = ports.PinReader(console_path="", extractor_path="", libraries={})
-        for marker, expected in ((None, False), (CAPABILITY, True)):
+        for marker, expected in ((None, False), (self.capability, True)):
             with self.subTest(marker=marker), patch.object(
-                    rr, "PERSON_DECIDED_ACQUISITION_CAPABILITY", marker, create=True), patch.object(
+                    rr, self.marker, marker, create=True), patch.object(
                     ports, "git_state", return_value={"commit": "synthetic", "dirty": False}):
-                self.assertIs(port.capabilities()["person_decided_acquisition"], expected)
-                self.assertIs(reader.code()["interactive"]["person_decided_acquisition"], expected)
+                self.assertIs(port.capabilities()[self.pin], expected)
+                self.assertIs(reader.code()["interactive"][self.pin], expected)
 
     def test_guard_applies_only_to_frozen_requests_and_requires_boolean_true(self):
-        requested = [{"curated_selection": {REQUEST: {"synthetic": True}}}]
+        requested = [{"curated_selection": {self.request: {"synthetic": True}}}]
         for capability in (None, False, "true", 1, True):
             with self.subTest(capability=capability):
-                pins = {"interactive": {"version": "99.99.99", "person_decided_acquisition": capability}}
-                self.assertEqual(bool(plan._person_acquisition_interactive_problem(pins, requested)),
+                pins = {"interactive": {"version": "99.99.99", self.pin: capability}}
+                self.assertEqual(bool(getattr(plan, self.guard)(pins, requested)),
                                  capability is not True)
-                self.assertEqual(plan._person_acquisition_interactive_problem(pins, [{}]), "")
-        self.assertTrue(plan.person_acquisition_required([{"curated_selection": {REQUEST: {}}}]))
-        self.assertFalse(plan.person_acquisition_required([{"curated_selection": {"other": True}}]))
+                self.assertEqual(getattr(plan, self.guard)(pins, [{}]), "")
+        self.assertTrue(getattr(plan, self.required)([{"curated_selection": {self.request: {}}}]))
+        self.assertFalse(getattr(plan, self.required)([{"curated_selection": {"other": True}}]))
 
     @unittest.skipUnless(contract.AVAILABLE, "Interactive and Catalog test modules are unavailable")
     def test_plan_refuses_unsupported_frozen_request_and_accepts_supported_one(self):
@@ -74,40 +77,41 @@ class CapabilityTests(unittest.TestCase):
         def freeze_request(*args, **kwargs):
             entries = original(*args, **kwargs)
             for entry in entries:
-                entry["curated_selection"][REQUEST] = {"synthetic": True}
+                entry["curated_selection"][self.request] = {"synthetic": True}
             return entries
 
         with patch.object(plan, "_curated_units", side_effect=freeze_request):
-            with self.assertRaisesRegex(plan.PlanError, CAPABILITY):
+            with self.assertRaisesRegex(plan.PlanError, self.capability):
                 fixture.manifest(triage_root)
-            probe = plan._person_acquisition_interactive_problem
+            probe = getattr(plan, self.guard)
 
             def supported_pin(pins, units):
-                pins["interactive"]["person_decided_acquisition"] = True
+                pins["interactive"][self.pin] = True
                 return probe(pins, units)
 
-            with patch.object(plan, "_person_acquisition_interactive_problem", side_effect=supported_pin):
+            with patch.object(plan, self.guard, side_effect=supported_pin):
                 manifest = fixture.manifest(triage_root)
-            self.assertTrue(all(REQUEST in unit["curated_selection"] for unit in manifest["units"]))
+            self.assertTrue(all(self.request in unit["curated_selection"] for unit in manifest["units"]))
 
     def test_approval_checks_frozen_pin_even_for_a_hand_built_manifest(self):
         manifest = {"pins": {"interactive": {"version": "99.99.99"}},
-                    "units": [{"unit_id": "synthetic", "curated_selection": {REQUEST: {}}}]}
-        self.assertTrue(any(CAPABILITY in message for message in plan.approval_problems(manifest, [])))
-        manifest["pins"]["interactive"]["person_decided_acquisition"] = True
-        self.assertFalse(any(CAPABILITY in message for message in plan.approval_problems(manifest, [])))
-        manifest["pins"]["interactive"].pop("person_decided_acquisition")
-        manifest["units"][0]["curated_selection"].pop(REQUEST)
-        self.assertFalse(any(CAPABILITY in message for message in plan.approval_problems(manifest, [])))
+                    "units": [{"unit_id": "synthetic", "curated_selection": {self.request: {}}}]}
+        self.assertTrue(any(self.capability in message for message in plan.approval_problems(manifest, [])))
+        manifest["pins"]["interactive"][self.pin] = True
+        self.assertFalse(any(self.capability in message for message in plan.approval_problems(manifest, [])))
+        manifest["pins"]["interactive"].pop(self.pin)
+        manifest["units"][0]["curated_selection"].pop(self.request)
+        self.assertFalse(any(self.capability in message for message in plan.approval_problems(manifest, [])))
 
     def test_verify_env_reads_the_recorded_pin_from_a_real_ledger_campaign_row(self):
         from unittest.mock import MagicMock
 
         cli = plans.runner_cli
-        for requested in (False, True):
+        for requested in (None, False, True):
             with tempfile.TemporaryDirectory() as temporary:
                 world = campaign_fakes.World(Path(temporary), ["synthetic-unit"])
-                world.campaign["pins"]["interactive"]["person_decided_acquisition"] = requested
+                if requested is not None:
+                    world.campaign["pins"]["interactive"][self.pin] = requested
                 with ledger.Ledger(Path(temporary) / "environment.sqlite", durable=False) as book:
                     book.create(world.campaign, world.approval, world.units, world.groups,
                                 "2026-12-15T00:00:00+00:00")
@@ -119,7 +123,7 @@ class CapabilityTests(unittest.TestCase):
                     environment.campaign = campaign
                     capabilities = dict.fromkeys(("classify_preflight", "preflight_authorization", "disposition_hold",
                                                   "authorized_cleanup"), True)
-                    capabilities["person_decided_acquisition"] = supported
+                    capabilities[self.pin] = supported
                     environment.interactive.capabilities.return_value = capabilities
                     environment.backend = None
                     output = io.StringIO()
@@ -131,6 +135,15 @@ class CapabilityTests(unittest.TestCase):
                         environment.catalog.lock_module.campaign_lock_status.return_value = {}
                         code = cli.command_verify_env(types.SimpleNamespace())
                     report = json.loads(output.getvalue())
-                    expected = ["person_decided_acquisition"] if requested and not supported else []
+                    expected = [self.pin] if requested and not supported else []
                     self.assertEqual(report["missing_capabilities"], expected)
                     self.assertEqual(code, cli.EXIT_ENVIRONMENT if expected else cli.EXIT_OK)
+
+
+class ReassignmentCapabilityTests(CapabilityTests):
+    pin = "person_member_reassignment"
+    marker = "PERSON_MEMBER_REASSIGNMENT_CAPABILITY"
+    capability = "campaign_person_member_reassignment"
+    request = "person_member_reassignment_request"
+    guard = "_person_reassignment_interactive_problem"
+    required = "person_reassignment_required"

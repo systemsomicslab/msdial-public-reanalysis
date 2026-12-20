@@ -2343,6 +2343,9 @@ def build_manifest(
     unsupported_person_request = _person_acquisition_interactive_problem(pins, units)
     if unsupported_person_request:
         raise PlanError(unsupported_person_request)
+    unsupported_reassignment = _person_reassignment_interactive_problem(pins, units)
+    if unsupported_reassignment:
+        raise PlanError(unsupported_reassignment)
     included_ids = {unit["unit_id"] for unit in units}
     objects = [item for item in download["objects"] if set(item.get("selected_consumer_unit_ids") or []) & included_ids]
     totals = _totals(selected + outside, excluded, units, used_groups, objects)
@@ -2675,6 +2678,20 @@ def _person_acquisition_interactive_problem(pins: Mapping[str, Any], units: Iter
     return ""
 
 
+def person_reassignment_required(units: Iterable[Mapping[str, Any]]) -> bool:
+    from .person_reassignment import REQUEST_FIELD
+    return any(REQUEST_FIELD in (unit.get("curated_selection") or {}) for unit in units)
+
+
+def _person_reassignment_interactive_problem(pins: Mapping[str, Any], units: Iterable[Mapping[str, Any]]) -> str:
+    from .person_reassignment import CAPABILITY, REQUEST_FIELD
+    if (person_reassignment_required(units)
+            and (pins.get("interactive") or {}).get("person_member_reassignment") is not True):
+        return (f"The manifest freezes a {REQUEST_FIELD}, but the pinned Interactive does not advertise "
+                f"{CAPABILITY}. Pin an Interactive that applies the reassignment and plan again.")
+    return ""
+
+
 def _cid_hcd_interactive_problem(pins: Mapping[str, Any], units: Iterable[Mapping[str, Any]]) -> str:
     """Why the pinned Interactive cannot run a campaign under the CID/HCD-only rule, or "": every Interactive before
     CID_HCD_ONLY_INTERACTIVE runs the files a lease of 0.5.52 keeps out, and returns no polarity for a split part, so
@@ -2907,6 +2924,10 @@ def approval_problems(manifest: Mapping[str, Any], covers: Iterable[str]) -> lis
     person_problem = _person_acquisition_interactive_problem(manifest.get("pins") or {}, manifest.get("units") or [])
     if person_problem:
         problems.append(person_problem)
+    reassignment_problem = _person_reassignment_interactive_problem(
+        manifest.get("pins") or {}, manifest.get("units") or [])
+    if reassignment_problem:
+        problems.append(reassignment_problem)
     curated_units = [unit for unit in manifest.get("units") or [] if unit.get("curated_selection")]
     version = _version(str((manifest.get("pins", {}).get("interactive") or {}).get("version") or ""))
     if curated_units and (not version or version < CURATED_SELECTION_INTERACTIVE):
