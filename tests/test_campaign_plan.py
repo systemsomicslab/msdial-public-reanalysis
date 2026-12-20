@@ -456,6 +456,7 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(unit["acquisition_mode"], "Unknown")
         self.assertEqual(unit["separation"], "Unknown")
         self.assertEqual(unit[ps.FIELD]["campaign_separation"], "LC-MS")
+        self.assertEqual(unit[ps.FIELD]["author"], "Hiroshi Tsugawa")
         digest = plan.write_manifest(self.root / "campaign-manifest.json", manifest)
         curated.write_release(campaign_dir=self.root, out=self.root / "release",
                               workspace_root=self.workspace_root, approved_digest=digest)
@@ -463,6 +464,36 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(next(u for u in released["units"] if u["unit_id"] == uid)[ps.FIELD], unit[ps.FIELD])
         unit[ps.FIELD]["answer"] = "altered"
         self.assertIn(f"Invalid person-decided separation for {uid}", plan.approval_problems(manifest, []))
+
+    def test_unlisted_ce_cannot_inject_a_person_separation(self):
+        from campaign import person_separation as ps
+        manifest = self.manifest("acquisition_unknown")
+        unit = manifest["units"][0]
+        repo, acc, uid = ps.UNITS[0]
+        donor = dict(repository=repo, accession=acc, unit_id=uid, separation="Unknown",
+                     acquisition_mode="Unknown", chromatography=ps.IC)
+        unit.update(donor, unit_id="unlisted-ce", chromatography="CE-MS", instrument="Agilent 6210 TOF")
+        unit.update(ps.binding(donor))
+        for label in ("CE-MS", ps.IC):
+            unit["chromatography"] = label
+            for forged_id in (uid, unit["unit_id"]):
+                unit[ps.FIELD]["unit_id"] = forged_id
+                self.assertIn("Invalid person-decided separation for unlisted-ce",
+                              plan.approval_problems(manifest, []))
+
+    def test_ic_both_stays_one_parent_until_headers(self):
+        from campaign import person_separation as ps
+        for repo, acc, uid in ps.UNITS[-2:]:
+            add_unit(self.database, uid, acc, acquisition="Unknown", ion_mode="Both", separation="Unknown",
+                     folders=((f"raw/{uid}.raw", "_FUNC001.DAT"),))
+            with contextlib.closing(sqlite3.connect(self.database)) as db, db:
+                db.execute("UPDATE study SET repository=? WHERE accession=?", (repo, acc))
+                db.execute("UPDATE analysis_unit SET chromatography=? WHERE unit_id=?", (ps.IC, uid))
+        units = [u for u in self.manifest("acquisition_unknown")["units"] if ps.FIELD in u]
+        self.assertCountEqual([u["unit_id"] for u in units], [row[2] for row in ps.UNITS[-2:]])
+        for unit in units:
+            self.assertEqual((unit["ion_mode"], unit["acquisition_mode"]), ("Both", "Unknown"))
+            self.assertNotIn("polarity_split", unit)
 
     def test_the_acquisition_unknown_pool_is_its_own_manifest(self) -> None:
         manifest = self.manifest("acquisition_unknown")

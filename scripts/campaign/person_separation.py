@@ -22,7 +22,9 @@ def binding(unit):
     return {FIELD: {
         "repository": identity[0], "accession": identity[1], "unit_id": identity[2],
         "source_separation": "Unknown", "chromatography": IC, "campaign_separation": "LC-MS",
-        "author": "campaign author", "channel": "conversation", "date": "2026-12-20",
+        "author": "Hiroshi Tsugawa", "author_role": "campaign author",
+        "author_attribution": "Identity supplied in E1 review; the brief identifies the speaker by role.",
+        "channel": "conversation", "date": "2026-12-20",
         "source": "2026-12-20-e1-ic-ms-as-lc.md",
         "question": ("MB-POST has 8 IC-MS units (ion chromatography coupled to a Q Exactive, 8 studies). "
                      "Treat them as LC and include them in the campaign, or leave them out of scope?"),

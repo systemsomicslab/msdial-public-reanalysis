@@ -9,6 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from campaign import curated, person_separation as ps, plan, schema4
+import test_campaign_contract as contract
 
 
 class SeparationTests(unittest.TestCase):
@@ -64,3 +65,89 @@ class SeparationTests(unittest.TestCase):
             path.write_bytes(curated.canonical_json({"units": [unit]}))
             with self.assertRaisesRegex(curated.TriageError, "approved digest"):
                 release("bad")
+
+
+@unittest.skipUnless(contract.AVAILABLE, "Interactive consumer checkout not available")
+class HeaderContractTests(unittest.TestCase):
+    """Real Interactive disposition code, synthetic records only. No extractor or download."""
+
+    def decide(self, method="DDA", separation="LiquidChromatography", both=False, project=None):
+        from msdial_app.raw_metadata_preflight import decide_disposition
+        from msdial_app.repository_reanalysis import _summarize_raw_metadata
+
+        repo, acc, uid = ps.UNITS[6 if both else 0]
+        source = dict(repository=repo, accession=acc, unit_id=uid, separation="Unknown",
+                      acquisition_mode="Unknown", chromatography=ps.IC, untargeted=True,
+                      ion_mode="Both" if both else "Negative")
+        records = []
+        for polarity in (["Negative", "Positive"] if both else ["Negative"]):
+            records.append({
+                "schemaVersion": "msdial.raw-metadata.v1",
+                "source": {"filePath": polarity + ".raw", "readerName": "SyntheticReader"},
+                "acquisition": {
+                    "polarity": {"value": polarity}, "separation": {"value": separation},
+                    "method": {"value": method, "confidence": 0.3 if method == "Unknown" else 0.95,
+                               "source": "SpectrumStatistics"},
+                    "hasIonMobility": {"value": False}, "hasMs1": {"value": True},
+                    "hasMs2": {"value": method != "FullScan"},
+                    "msLevels": [1] if method == "FullScan" else [1, 2],
+                },
+            })
+        summary = _summarize_raw_metadata(records)
+        for entry in summary["per_file"]:
+            entry.update(outcome="ok", format="raw")
+        summary["coverage"] = dict(input_candidates=len(records), inspected=len(records), complete=True)
+        return decide_disposition({
+            "project": project or {**source, "analysis_unit_id": uid},
+            "input_candidates": [entry["file"] for entry in summary["per_file"]],
+            "raw_metadata_preflight": {"summary": summary, "extractor": {"sha256": "ab" * 32}},
+            # A campaign record alone is not an Interactive authorization.
+            **(ps.binding(source) if project is None else {}),
+        })
+
+    def test_interactive_handoff_to_preflight_without_an_execution_binding(self):
+        from msdial_app import mcp_server as tools, repository_reanalysis as rr
+
+        repo, acc, uid = ps.UNITS[0]
+        settings = dict(separation="Unknown", chromatography=ps.IC, acquisition_mode="Unknown",
+                        ion_mode="Negative", untargeted=True)
+        handoff = {
+            "schema": "msdial-repository-reanalysis-handoff.v1", "repository": repo,
+            "accession": acc, "analysis_unit_id": uid, "technical_settings": settings,
+            "blocking_reasons": ["technical_metadata:separation", "technical_metadata:acquisition_mode"],
+            "files": [{"path": "Negative.raw", "download_url": "https://example.invalid/Negative.raw",
+                       "size_bytes": 100, "role": "raw"}],
+            "sample_metadata": [{"sample_id": "S1", "raw_file": "Negative.raw"}],
+            "analysis_input_model": "synthetic",
+            "analysis_inputs": [{"path": "Negative.raw", "kind": "file", "sample_id": "S1"}],
+        }
+        project, _ = tools._project_from_analysis_unit_handoff(handoff)
+        self.assertEqual(project["selection_status"], "raw_metadata_required")
+        self.assertEqual(tools._repository_download_blockers(project, {"confirmed": True}, 100, 200, True), [])
+        current = {"project": project}
+        self.assertEqual(rr._declared_technical(current)["separation"], "Unknown")
+        skipped = self.decide(separation="Unknown", project=project)
+        self.assertEqual((skipped["disposition"], skipped["reasons"]), ("skip", ["separation_unresolved"]))
+        resolved = self.decide(project=project)
+        self.assertEqual(resolved["disposition"], "run")
+        rr._apply_disposition(current, resolved, resolved["assignments"])
+        self.assertEqual(current["project"]["separation"], "LC-MS")
+        self.assertEqual(handoff["technical_settings"]["separation"], "Unknown")
+        self.assertEqual(handoff["technical_settings"]["acquisition_mode"], "Unknown")
+
+    def test_record_alone_cannot_supply_missing_separation(self):
+        result = self.decide(separation="Unknown")
+        self.assertEqual((result["disposition"], result["reasons"]), ("skip", ["separation_unresolved"]))
+
+    def test_header_rules(self):
+        self.assertEqual(self.decide()["disposition"], "run")
+        self.assertEqual(self.decide(both=True)["disposition"], "split")
+        for method, separation, action, reason in (
+            ("FullScan", "LiquidChromatography", "exclude", "acquisition_out_of_scope:FullScan"),
+            ("Unknown", "LiquidChromatography", "skip", "acquisition_unresolved"),
+            ("DDA", "CapillaryElectrophoresis", "exclude", "separation_out_of_scope:CE-MS"),
+        ):
+            with self.subTest(reason=reason):
+                result = self.decide(method, separation)
+                self.assertEqual((result["disposition"], result["reasons"]), (action, [reason]))
+                self.assertFalse(result["assignments"])
