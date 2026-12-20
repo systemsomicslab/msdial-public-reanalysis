@@ -1027,10 +1027,15 @@ def unit_entries(
     kept = kept_items(triage)
     dropped = list(triage.get("excluded_rows") or [])
     from .person_acquisition import REQUEST_FIELD, request_for_members, resolve_triage_request
+    from . import person_reassignment
     try:
         person_request = resolve_triage_request(triage, sha256_bytes(raw), accession_dir)
     except (ValueError, OSError, KeyError, StopIteration) as error:
         return [], TRIAGE_NOT_PASS, f"Person acquisition evidence does not bind: {error}"
+    try:
+        reassignment = person_reassignment.resolve_triage_request(triage, sha256_bytes(raw), accession_dir)
+    except (ValueError, OSError, KeyError, TypeError, AttributeError) as error:
+        return [], TRIAGE_NOT_PASS, f"Person reassignment evidence does not bind: {error}"
     base = {
         **({REQUEST_FIELD: person_request} if person_request is not None else {}),
         "schema": str(triage["schema"]),
@@ -1071,12 +1076,14 @@ def unit_entries(
     entries = []
     for child in children(triage) or [None]:
         mine = [item for item in kept if in_child(item, child)]
+        claims = person_reassignment.request_for_members(reassignment, [r["member_path"] for r in mine])
         chosen = selection(triage, listing, child)
         inputs = analysis_inputs(triage, child)
         entries.append({
             "child": child,
             "curated_selection": {
                 **base,
+                **({person_reassignment.REQUEST_FIELD: claims} if claims else {}),
                 **({REQUEST_FIELD: request_for_members(person_request, [str(r["member_path"]) for r in mine])}
                    if person_request is not None and child is not None else {}),
                 # The contract's name for the same value, read by Interactive's campaign check (A2).
