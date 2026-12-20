@@ -38,12 +38,13 @@ import hashlib
 import importlib.util
 import json
 import re
+import runpy
 import sys
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Mapping
 
-DIGEST_VERSION = "1.1.0"
+DIGEST_VERSION = "1.2.0"
 CODE_ROOT = Path(__file__).resolve().parent.parent
 CUT = 600
 
@@ -61,6 +62,7 @@ def _validator(code_root: Path = CODE_ROOT) -> Any:
 
 
 vt = _validator()
+separation_binding = runpy.run_path(str(CODE_ROOT / "scripts/campaign/person_separation.py"))["binding"]
 
 
 def read_input_files(inputs_dir: Path) -> dict[str, bytes]:
@@ -220,10 +222,18 @@ def build_digest_from_files(files: Mapping[str, bytes]) -> bytes:
     out += ["## Units", "", "| | unit | analysis | chromatography | ion mode | acquisition | target omics | instrument | rows | samples sha256 |",
             "|---|---|---|---|---|---|---|---|---|---|"]
     tables: dict[str, list[str]] = defaultdict(list)
+    decisions = []
     alias = {unit: f"U{n}" for n, unit in enumerate(sorted(units), start=1)}
     for unit in sorted(units):
         info = units[unit]
         ts = info["handoff"].get("technical_settings") if isinstance(info["handoff"].get("technical_settings"), dict) else {}
+        handoff = info["handoff"]
+        if handoff.get("analysis_unit_id") == unit:
+            decision = separation_binding({**ts, "unit_id": unit, "repository": handoff.get("repository"),
+                                           "accession": handoff.get("accession")})
+            if decision:
+                decisions.append(f"{unit}: campaign LC-MS only; acquisition Unknown, read headers first. "
+                                 + json.dumps(decision, ensure_ascii=False, sort_keys=True))
         out.append(f"| {alias[unit]} | {unit} | {_cell(info['handoff'].get('source_subrecord_id') or '-')} | {_cell(ts.get('chromatography') or '-')} "
                    f"| {_cell(ts.get('ion_mode') or '-')} | {_cell(ts.get('acquisition_mode') or '-')} "
                    f"| {_cell(ts.get('target_omics') or '-')} | {_cell(ts.get('instrument') or '-')} | {len(info['rows'])} "
@@ -231,6 +241,8 @@ def build_digest_from_files(files: Mapping[str, bytes]) -> bytes:
         key = json.dumps([[r.get("sample_id"), r.get("raw_file")] for r in info["rows"]], ensure_ascii=False)
         tables[key].append(unit)
     out.append("")
+    if decisions:
+        out.extend(["### Campaign separation decisions (not Catalog classifications)", "", *decisions, ""])
     for members in tables.values():
         if len(members) > 1:
             out.append(f"Row tables identical (sample_id and raw_file, in order): {', '.join(members)}.")

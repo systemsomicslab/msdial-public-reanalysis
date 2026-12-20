@@ -76,6 +76,17 @@ def synthetic_files() -> dict[str, bytes]:
 
 
 class DigestTests(unittest.TestCase):
+    def test_ic_campaign_decision_requires_the_exact_handoff(self):
+        uid = "b9f144cfdf2419dbae9d"
+        handoff = {"repository": "mb_post", "accession": "MPST000018", "analysis_unit_id": uid,
+                   "technical_settings": {"separation": "Unknown", "chromatography": "IC_Anion exchage mode",
+                                          "acquisition_mode": "Unknown"}}
+        def digest():
+            return dg.build_digest_from_files({f"{uid}/handoff.json": json.dumps(handoff).encode()}).decode()
+        self.assertIn("acquisition Unknown, read headers first", digest())
+        handoff["accession"] = "MPST000022"
+        self.assertNotIn("campaign LC-MS", digest())
+
     def setUp(self) -> None:
         self.data = dg.build_digest_from_files(synthetic_files())
         self.text = self.data.decode("utf-8")

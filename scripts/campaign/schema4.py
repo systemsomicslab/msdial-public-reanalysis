@@ -20,6 +20,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from . import person_separation
+
 REVIEW_SCHEMA = "msdial-campaign-schema4-review.v1"
 TIERS = ("decided", "header_pending", "study_text_targeted")
 MIN_INTERACTIVE = (0, 5, 73)
@@ -69,7 +71,8 @@ def field_values(rows: Iterable[Mapping[str, Any]]) -> dict[str, dict[str, Any]]
     return result
 
 
-def classify(fields: Mapping[str, Mapping[str, Any]], dispositions: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+def classify(fields: Mapping[str, Mapping[str, Any]], dispositions: Iterable[Mapping[str, Any]],
+             *, identity=None, chromatography=None) -> dict[str, Any]:
     """The author's pool policy (2026-12-07); a contested field is never guessed."""
     dispositions = list(dispositions)
     codes = {d["code"] for d in dispositions}
@@ -81,11 +84,17 @@ def classify(fields: Mapping[str, Mapping[str, Any]], dispositions: Iterable[Map
         if value.get("state") == "contested":
             reviews.append(f"contested:{name}")
     separation = fields.get("separation", {})
-    if separation.get("state") != "contested" and (
+    acquisition = fields.get("acquisition_mode", {})
+    binding = {}
+    if separation.get("state") == "unknown" and acquisition.get("state") == "unknown":
+        binding = person_separation.binding({
+            **(identity or {}), "separation": separation.get("value"), "acquisition_mode": acquisition.get("value"),
+            "chromatography": chromatography,
+        })
+    if not binding and separation.get("state") != "contested" and (
         separation.get("state") != "decided" or separation.get("value") != "LC-MS"
     ):
         excluded.append("not_decided_lcms")
-    acquisition = fields.get("acquisition_mode", {})
     acq = acquisition.get("value", "Unknown")
     if acquisition.get("state") == "decided" and acq not in ACQUISITIONS:
         (reviews if acq == "Mixed" else excluded).append(f"acquisition:{acq}")
@@ -112,7 +121,7 @@ def classify(fields: Mapping[str, Mapping[str, Any]], dispositions: Iterable[Map
         tier = "header_pending"
     if study_text_only:
         tier = "study_text_targeted"
-    return {"status": "excluded" if excluded else "review" if reviews else "candidate",
+    return {**binding, "status": "excluded" if excluded else "review" if reviews else "candidate",
             "tier": tier, "reasons": sorted(set(excluded + reviews)),
             "class_scope": "fresh_projection" if codes & SCOPE_CHANGED else "original_scope"}
 
@@ -440,7 +449,10 @@ def review_plan(reader: Reader, *, purpose: str, interactive_pin: Mapping[str, A
         unit_id = identity["unit_id"]
         fields = reader.fields.get(unit_id, {})
         dispositions = reader.dispositions.get(unit_id, [])
-        result = classify(fields, dispositions)
+        key = (identity["repository"], identity["accession"], unit_id)
+        projection = reader.unit(unit_id) if key in person_separation.UNITS else None
+        result = classify(fields, dispositions, identity=identity,
+                          chromatography=(projection or {}).get("chromatography"))
         history = history_reviews(by_unit[unit_id])
         if history and result["status"] != "excluded":
             result["status"] = "review"
@@ -451,7 +463,7 @@ def review_plan(reader: Reader, *, purpose: str, interactive_pin: Mapping[str, A
         if result["status"] != "candidate":
             (review if result["status"] == "review" else excluded).append(row)
             continue
-        unit = reader.unit(unit_id)
+        unit = projection or reader.unit(unit_id)
         objects = reader.objects(unit)
         raw_samples = unit.get("sample_metadata") or []
         row["sample_count"] = len({(s.get("sample_id"), s.get("raw_file")) for s in raw_samples})
@@ -486,8 +498,12 @@ def review_plan(reader: Reader, *, purpose: str, interactive_pin: Mapping[str, A
                                   "accession": row["accession"], "analysis_unit_id": unit_id,
                                   "source_subrecord_id": unit.get("source_subrecord_id"),
                                   "catalog_source_hash": row["source_hash"], "classification": fields,
+                                  **({person_separation.FIELD: row[person_separation.FIELD]}
+                                     if person_separation.FIELD in row else {}),
                                   "dispositions": dispositions,
-                                  "technical_settings": {k: v["value"] for k, v in fields.items()},
+                                  "technical_settings": {**{k: v["value"] for k, v in fields.items()},
+                                                         **({"chromatography": unit["chromatography"]}
+                                                            if person_separation.FIELD in row else {})},
                                   "files": unit.get("files") or [], "sample_metadata": raw_samples,
                                   "class_proposal": proposal["proposal"], "run_parts": row["run_parts"],
                                   "blocking_reasons": ["campaign_approval_missing"], "ready_for_download_planning": False})

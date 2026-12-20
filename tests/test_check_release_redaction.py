@@ -229,13 +229,13 @@ class ReleaseCommandTests(_Case):
         campaign = self.campaign({"library": "libs/Synthetic-Private-Lib.msp"})
         with self.assertRaisesRegex(curated.TriageError, "library_path"):
             curated.write_release(campaign_dir=campaign, out=root / "out", workspace_root=root / "analysis",
-                                  approved_digest="sha256:" + "0" * 64)
+                                  approved_digest="sha256:" + curated.sha256_file(campaign / "campaign-manifest.json"))
         self.assertFalse((root / "out" / curated.RELEASE_INDEX).exists())
         campaign2 = Path(self._tmp.name) / "campaign"
         (campaign2 / curated.DECISION_LEDGER).write_text(json.dumps({"detail": {"library": "Synthetic-Private-Lib.msp"}}) + "\n",
                                                          encoding="utf-8")
         index = curated.write_release(campaign_dir=campaign2, out=root / "out2", workspace_root=root / "analysis",
-                                      approved_digest="sha256:" + "0" * 64)
+                                      approved_digest="sha256:" + curated.sha256_file(campaign / "campaign-manifest.json"))
         self.assertEqual(index["schema"], curated.RELEASE_INDEX_SCHEMA)
 
     def test_a_pinned_library_name_is_checked_whatever_its_extension(self) -> None:
@@ -243,7 +243,7 @@ class ReleaseCommandTests(_Case):
         campaign = self.campaign({"rt": "tables/Lab-RT-table.txt"})
         with self.assertRaisesRegex(curated.TriageError, "library_path"):
             curated.write_release(campaign_dir=campaign, out=root / "out", workspace_root=root / "analysis",
-                                  approved_digest="sha256:" + "0" * 64, libraries={"Lab-RT-table.txt": SHA})
+                                  approved_digest="sha256:" + curated.sha256_file(campaign / "campaign-manifest.json"), libraries={"Lab-RT-table.txt": SHA})
 
 
 class DocumentTests(unittest.TestCase):

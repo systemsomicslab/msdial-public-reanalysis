@@ -1667,14 +1667,14 @@ class EndToEndTests(_Root):
                                                          encoding="utf-8")
         with self.assertRaisesRegex(curated.TriageError, "u1.json holds an absolute path"):
             curated.write_release(campaign_dir=campaign, out=self.root / "out", workspace_root=self.root / "analysis",
-                                  approved_digest="sha256:" + "0" * 64)
+                                  approved_digest="sha256:" + curated.sha256_file(campaign / "campaign-manifest.json"))
         self.assertFalse((self.root / "out" / curated.RELEASE_INDEX).exists())
         # A ledger line that names a drive fails the redaction check of the whole bundle.
         (triage / "ACC1" / "u1.json").write_text("{}", encoding="utf-8")
         (campaign / curated.DECISION_LEDGER).write_text(json.dumps({"detail": "C:\\Users\\someone\\x"}) + "\n", encoding="utf-8")
         with self.assertRaisesRegex(curated.TriageError, "redaction"):
             curated.write_release(campaign_dir=campaign, out=self.root / "out2", workspace_root=self.root / "analysis",
-                                  approved_digest="sha256:" + "0" * 64)
+                                  approved_digest="sha256:" + curated.sha256_file(campaign / "campaign-manifest.json"))
         self.assertFalse((self.root / "out2" / curated.RELEASE_INDEX).exists())
 
     def test_records_and_revisions_are_planned_and_replayed_with_their_review_log(self) -> None:

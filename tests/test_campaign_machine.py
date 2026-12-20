@@ -89,6 +89,19 @@ class Base(unittest.TestCase):
 
 
 class HappyPathTests(Base):
+    def test_frozen_separation_in_run_and_campaign_record(self):
+        from campaign import person_separation as ps
+        repo, acc, uid = ps.UNITS[0]
+        unit = dict(repository=repo, accession=acc, unit_id=uid, separation="Unknown",
+                    acquisition_mode="Unknown", chromatography=ps.IC)
+        unit.update(ps.binding(unit))
+        world = self.world((uid,), manifest={"units": [unit]})
+        book = self.finish(world)
+        record = json.loads((Path(book.unit(uid)["workspace"]) / "campaign-record.json").read_bytes())
+        self.assertEqual(record[ps.FIELD], unit[ps.FIELD])
+        self.assertEqual(next(iter(world.catalog.runs.values()))["provenance"][ps.FIELD], unit[ps.FIELD])
+        self.assertEqual(len(book.events("person_separation_planned")), 1)
+
     def test_a_declared_unit_reaches_done_with_every_record(self) -> None:
         world = self.world()
         book = self.finish(world)

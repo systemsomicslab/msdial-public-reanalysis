@@ -136,7 +136,8 @@ DIGEST_SCRIPT_PATH = "scripts/triage-digest.py"
 # What the expander and the digest script read beside themselves, at their commit (T-SPEC, T-DIGEST).
 LEGACY_SPEC_CODE_TREE = ("scripts/validate-triage.py", "schemas/msdial-unit-triage.v1.json", "schemas/msdial-unit-triage.v2.json",
                          "schemas/msdial-unit-triage-spec.v1.json")
-SPEC_CODE_TREE = (*LEGACY_SPEC_CODE_TREE, "scripts/campaign/person_acquisition.py")
+ACQUISITION_SPEC_CODE_TREE = (*LEGACY_SPEC_CODE_TREE, "scripts/campaign/person_acquisition.py")
+SPEC_CODE_TREE = (*ACQUISITION_SPEC_CODE_TREE, "scripts/campaign/person_separation.py")
 SKILL_NAME = "msdial-unit-triage"
 REVIEW_LOG = "review-log.jsonl"
 RELEASE_INDEX = "release-index.json"
@@ -1863,7 +1864,8 @@ def load_code_module(provenance: Provenance, code_file: dict[str, Any]) -> tuple
         return None, (f"{path} at {str(commit)[:12]} hashes to {sha256_bytes(main)}; the record names "
                       f"{expected_sha256}"), "error"
     named = code_file.get("tree")
-    if not isinstance(named, dict) or set(named) not in (set(SPEC_CODE_TREE), set(LEGACY_SPEC_CODE_TREE)):
+    if not isinstance(named, dict) or set(named) not in (
+            set(SPEC_CODE_TREE), set(ACQUISITION_SPEC_CODE_TREE), set(LEGACY_SPEC_CODE_TREE)):
         return None, (f"the record binds {path} without the sha256 of every file it reads beside itself "
                       f"({', '.join(SPEC_CODE_TREE)}); the helpers and schemas behind the re-derivation are not bound"), "error"
     tree: dict[str, bytes] = {path: main}
@@ -1878,6 +1880,9 @@ def load_code_module(provenance: Provenance, code_file: dict[str, Any]) -> tuple
     if ("scripts/campaign/person_acquisition.py" not in tree
             and b"person_acquisition" in tree.get("scripts/validate-triage.py", b"")):
         return None, "the record omits the person acquisition helper this validator reads", "error"
+    if ("scripts/campaign/person_separation.py" not in tree
+            and b"person_separation.py" in tree.get("scripts/validate-triage.py", b"")):
+        return None, "the record omits the person separation helper this digest reads", "error"
     key = sha256_bytes(canonical_json({rel: sha256_bytes(_lf(data)) for rel, data in sorted(tree.items())}) + path.encode("utf-8"))
     if key in provenance.modules:
         module, why = provenance.modules[key]

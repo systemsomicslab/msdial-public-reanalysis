@@ -442,6 +442,28 @@ class PlanTests(unittest.TestCase):
         other = self.rt_manifest({"prefetch": 1})["automatic_rt_correction"]
         self.assertEqual((other["source"], other["overridden_fields"]), ("default_policy", []))
 
+    def test_ic_decision_survives_manifest_and_release(self):
+        from campaign import curated, person_separation as ps
+        repo, acc, uid = ps.UNITS[0]
+        add_unit(self.database, uid, acc, acquisition="Unknown", separation="Unknown",
+                 folders=(("raw/s1.raw", "_FUNC001.DAT"),))
+        with contextlib.closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("UPDATE study SET repository=? WHERE accession=?", (repo, acc))
+            db.execute("UPDATE analysis_unit SET chromatography=? WHERE unit_id=?", (ps.IC, uid))
+        manifest = self.manifest("acquisition_unknown")
+        unit = next(u for u in manifest["units"] if u["unit_id"] == uid)
+        self.assertEqual(unit["selection_basis"], "acquisition_unknown")
+        self.assertEqual(unit["acquisition_mode"], "Unknown")
+        self.assertEqual(unit["separation"], "Unknown")
+        self.assertEqual(unit[ps.FIELD]["campaign_separation"], "LC-MS")
+        digest = plan.write_manifest(self.root / "campaign-manifest.json", manifest)
+        curated.write_release(campaign_dir=self.root, out=self.root / "release",
+                              workspace_root=self.workspace_root, approved_digest=digest)
+        released = json.loads((self.root / "release/campaign-manifest.release.json").read_bytes())
+        self.assertEqual(next(u for u in released["units"] if u["unit_id"] == uid)[ps.FIELD], unit[ps.FIELD])
+        unit[ps.FIELD]["answer"] = "altered"
+        self.assertIn(f"Invalid person-decided separation for {uid}", plan.approval_problems(manifest, []))
+
     def test_the_acquisition_unknown_pool_is_its_own_manifest(self) -> None:
         manifest = self.manifest("acquisition_unknown")
         self.assertEqual([unit["unit_id"] for unit in manifest["units"]], ["uK"], "mzXML is converted and runs")

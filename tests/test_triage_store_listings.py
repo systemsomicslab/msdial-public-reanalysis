@@ -107,7 +107,7 @@ class StoreListingTests(base.WrapperCase):
         for label, workspace in (("relative", self.campaign), ("external", self.tmp / "unrelated-workspace")):
             bundle = self.tmp / ("release-" + label)
             index = base.curated.write_release(campaign_dir=self.campaign, out=bundle, workspace_root=workspace,
-                                              approved_digest="sha256:" + "0" * 64)
+                                              approved_digest="sha256:" + base.curated.sha256_file(self.campaign / "campaign-manifest.json"))
             projected = {entry["name"]: entry for entry in index["triage_inputs"]}
             self.assertEqual(set(projected), {f"triage/ST002747/{name}" for name in handoffs})
             for name, original in handoffs.items():
