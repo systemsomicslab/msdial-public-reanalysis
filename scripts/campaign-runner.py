@@ -793,6 +793,8 @@ def command_verify_env(args: argparse.Namespace) -> int:
         required_capabilities.append("person_decided_acquisition")
     if (environment.campaign["pins"].get("interactive") or {}).get("person_member_reassignment") is True:
         required_capabilities.append("person_member_reassignment")
+    if (environment.campaign["pins"].get("interactive") or {}).get("person_decided_separation") is True:
+        required_capabilities.append("person_decided_separation")
     report["missing_capabilities"] = [
         name for name in required_capabilities if not capabilities.get(name)
     ]

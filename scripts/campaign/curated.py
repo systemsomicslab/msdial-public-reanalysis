@@ -98,7 +98,7 @@ DECISION_KINDS = (
     # A download-only unit (plan --download-only-held, 2026-11-19): planned so under the approval, and kept once downloaded.
     "download_only_planned", "download_only_kept",
     # A polarity-split child (plan --polarity-split, 2026-11-19): planned so under the approval, linked to its parent.
-    "polarity_split_planned",
+    "polarity_split_planned", "person_separation_planned",
 )
 # The fields of a person_answer (a named person's answer to a question the triage or a gate raised): only a request
 # that carries a question_code and a named person becomes one (WS0 decision 8).
@@ -490,8 +490,7 @@ def write_release(
     entries = []
     triage_inputs: list[dict[str, Any]] = []
 
-    def project(name: str, source: Path, base: Path, target: str) -> None:
-        data = source.read_bytes()
+    def project(name: str, data: bytes, base: Path, target: str) -> None:
         value = json.loads(data.decode("utf-8-sig"))
         released = canonical_json(release_projection(value, workspace_root, base, libraries))
         path = out / target
@@ -501,14 +500,17 @@ def write_release(
                         "release_sha256": sha256_bytes(released)})
 
     manifest_path = Path(campaign_dir) / "campaign-manifest.json"
-    project("campaign-manifest.json", manifest_path, Path(campaign_dir), "campaign-manifest.release.json")
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8-sig"))
+    data = manifest_path.read_bytes()
+    manifest = json.loads(data.decode("utf-8-sig"))
+    if "sha256:" + sha256_bytes(data) != approved_digest:
+        raise TriageError("The campaign manifest differs from the approved digest.")
+    project("campaign-manifest.json", data, Path(campaign_dir), "campaign-manifest.release.json")
     for unit_key, path, workspace in run_manifests:
         if Path(path).is_file():
-            project(f"units/{unit_key}/run-manifest.json", Path(path), Path(workspace),
+            project(f"units/{unit_key}/run-manifest.json", Path(path).read_bytes(), Path(workspace),
                     f"units/{unit_key}/run-manifest.release.json")
     triage = Path(str((manifest.get("triage") or {}).get("directory") or ""))
-    if str(triage) and triage.is_dir():
+    if (manifest.get("triage") or {}).get("directory") and triage.is_dir():
         for source in sorted(triage.rglob("*")):
             if not source.is_file():
                 continue

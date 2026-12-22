@@ -373,7 +373,7 @@ class ReleaseBundleTests(_Case):
         self.campaign.sound()
         bundle = self.root / "bundle"
         curated.write_release(campaign_dir=self.campaign.directory, out=bundle, workspace_root=self.root / "analysis",
-                              approved_digest="sha256:" + "1" * 64)
+                              approved_digest="sha256:" + curated.sha256_file(self.campaign.directory / "campaign-manifest.json"))
         self.campaign.triage.rename(self.root / "moved")  # the bundle alone
         report = self.verify(bundle)
         self.assertEqual(report.verdict, "pass", json.dumps(report.as_dict(), indent=1))

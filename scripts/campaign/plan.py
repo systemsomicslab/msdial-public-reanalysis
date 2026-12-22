@@ -181,7 +181,7 @@ from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from . import curated, policy
+from . import curated, person_separation, policy
 
 MANIFEST_SCHEMA = "msdial-campaign-manifest.v1"
 PROFILE_SCHEMA = "msdial-campaign-profile.v1"
@@ -193,13 +193,15 @@ PILOT = "pilot"
 # split into single-polarity parts (Interactive's campaign disposition and split key).
 POOL_ION_MODES = ("Positive", "Negative", "Both")
 _POOL_ION_MODES_SQL = ", ".join(f"'{mode}'" for mode in POOL_ION_MODES)
+_IC_ROWS = ", ".join("(?, ?, ?)" for _ in person_separation.UNITS)
 _POOL_WHERE = {
     "declared": (
         "u.separation = 'LC-MS' AND u.acquisition_mode IN ('DDA', 'DIA', 'AIF', 'SWATH') "
         "AND (u.untargeted IS NULL OR u.untargeted <> 0) AND u.ion_mode IN (" + _POOL_ION_MODES_SQL + ")"
     ),
     "acquisition_unknown": (
-        "u.separation = 'LC-MS' AND u.acquisition_mode = 'Unknown' "
+        "(u.separation = 'LC-MS' OR (u.separation = 'Unknown' AND u.chromatography = ? "
+        f"AND (s.repository, s.accession, u.unit_id) IN (VALUES {_IC_ROWS}))) AND u.acquisition_mode = 'Unknown' "
         "AND (u.untargeted IS NULL OR u.untargeted <> 0) AND u.ion_mode IN (" + _POOL_ION_MODES_SQL + ")"
     ),
 }
@@ -207,7 +209,8 @@ _POLARITY_RULE = ("one polarity, or Both (each file's polarity read from its raw
                   "single-polarity parts, a file whose scans switch polarity excluded)")
 SELECTION_RULES = {
     "declared": f"separation LC-MS; acquisition DDA, DIA, AIF or SWATH; untargeted not false; {_POLARITY_RULE}",
-    "acquisition_unknown": ("separation LC-MS; acquisition Unknown (read from the raw headers); untargeted not false; "
+    "acquisition_unknown": ("LC-MS including the author's eight MB-POST IC exceptions; acquisition Unknown "
+                            "(read from the raw headers); untargeted not false; "
                             f"{_POLARITY_RULE}"),
 }
 SELECTION_RULES[PILOT] = "the analysis units named with --units, each held to the rules of the pool it is in"
@@ -321,6 +324,8 @@ def select_units(
     if pool not in _POOL_WHERE:
         raise PlanError(f"Unknown pool {pool!r}; choose one of {', '.join(POOLS)}.")
     only, names = _only(unit_ids)
+    if pool == "acquisition_unknown":
+        names = (person_separation.IC, *(v for row in person_separation.UNITS for v in row), *names)
     rows = connection.execute(
         f"{_UNIT_SELECT} WHERE {_POOL_WHERE[pool]}{only} ORDER BY s.repository, s.accession, u.unit_id", names,
     ).fetchall()
@@ -335,6 +340,7 @@ def select_units(
         suffixes.setdefault(str(unit_id), []).append(str(path).casefold().rstrip("/\\"))
     for unit in units:
         unit["analysis_paths"] = suffixes.get(unit["unit_id"], [])
+        unit.update(person_separation.binding(unit))
     return units
 
 
@@ -2287,6 +2293,8 @@ def build_manifest(
             "accession": unit["accession"],
             "order_index": order_index,
             "selection_basis": unit["pool"],
+            **({"separation": unit["separation"], "chromatography": unit["chromatography"],
+                person_separation.FIELD: unit[person_separation.FIELD]} if person_separation.FIELD in unit else {}),
             "group_id": planned["group_id"],
             "object_count": planned["object_count"],
             "known_bytes": planned["known_bytes"],
@@ -2346,6 +2354,9 @@ def build_manifest(
     unsupported_reassignment = _person_reassignment_interactive_problem(pins, units)
     if unsupported_reassignment:
         raise PlanError(unsupported_reassignment)
+    separation_problem = _person_separation_interactive_problem(pins, units)
+    if separation_problem:
+        raise PlanError(separation_problem)
     included_ids = {unit["unit_id"] for unit in units}
     objects = [item for item in download["objects"] if set(item.get("selected_consumer_unit_ids") or []) & included_ids]
     totals = _totals(selected + outside, excluded, units, used_groups, objects)
@@ -2626,7 +2637,8 @@ def _curated_units(
         item["class_on_triaged_rows"] = dict(entry["class_on_triaged_rows"])
         if child is not None:
             item["ion_mode"] = str(child.get("ion_mode") or "").capitalize() or item["ion_mode"]
-            item["acquisition_mode"] = str(child.get("acquisition_mode") or "") or item["acquisition_mode"]
+            if person_separation.FIELD not in item:
+                item["acquisition_mode"] = str(child.get("acquisition_mode") or "") or item["acquisition_mode"]
         if split:
             # One polarity of a polarity-switching unit (2026-11-19): the parent and the sibling, for the summary, the
             # approval's polarity_split_planned and the runner's cross-unit check.
@@ -2662,6 +2674,17 @@ def _fragmentation_entry(reading: Mapping[str, Any]) -> dict[str, Any]:
         "stated_samples": int(reading.get("stated_samples") or 0), "stated_files": int(reading.get("stated_files") or 0),
         "detail": str(reading.get("detail") or ""),
     }
+
+
+def _person_separation_interactive_problem(pins: Mapping[str, Any], units: Iterable[Mapping[str, Any]]) -> str:
+    for unit in units:
+        if person_separation.FIELD not in unit:
+            continue
+        if (pins.get("interactive") or {}).get("person_decided_separation") is not True:
+            return "The frozen IC decision requires Interactive capability campaign_person_decided_separation."
+        if "person_decided_acquisition_request" in (unit.get("curated_selection") or {}):
+            return "A person-decided IC separation requires header-first acquisition."
+    return ""
 
 
 def person_acquisition_required(units: Iterable[Mapping[str, Any]]) -> bool:
@@ -2921,7 +2944,16 @@ def approval_problems(manifest: Mapping[str, Any], covers: Iterable[str]) -> lis
             f"{extractor.get('provenance_status') or 'unknown'}, pinned {extractor.get('pinned')})"
         )
     problems.extend(policy.pin_problems(manifest.get("pins") or {}))
+    for unit in manifest.get("units") or []:
+        if person_separation.FIELD in unit or unit.get("separation") == "Unknown":
+            expected = person_separation.binding(unit)
+            if (not expected or unit.get(person_separation.FIELD) != expected[person_separation.FIELD]
+                    or unit.get("selection_basis") != "acquisition_unknown"):
+                problems.append(f"Invalid person-decided separation for {unit.get('unit_id')}")
     person_problem = _person_acquisition_interactive_problem(manifest.get("pins") or {}, manifest.get("units") or [])
+    separation_problem = _person_separation_interactive_problem(manifest.get("pins") or {}, manifest.get("units") or [])
+    if separation_problem:
+        problems.append(separation_problem)
     if person_problem:
         problems.append(person_problem)
     reassignment_problem = _person_reassignment_interactive_problem(
@@ -2998,13 +3030,17 @@ def decision_events(manifest: Mapping[str, Any], digest: str, approval: Mapping[
     """The decision-ledger events an approval records (kind, detail, unit key), in the order a reader follows them: for
     each unit planned from a triage file, what the agent decided (triage_recorded, a model inference) and what the
     validator said of it (triage_validated, a deterministic check); each reopened unit (unit_reopened); and the
-    approval of the digest that makes those selections accepted decisions (manifest_approved). None for a manifest
-    planned without triage files or reopened units."""
+    person-decided separation where applicable, and approval of the digest (manifest_approved)."""
     events: list[tuple[str, dict[str, Any], str | None]] = []
     triage = manifest.get("triage") if isinstance(manifest.get("triage"), Mapping) else {}
     accessions = triage.get("accessions") or {}
     selections: dict[str, str] = {}
     for unit in manifest.get("units") or []:
+        if person_separation.FIELD in unit:
+            events.append(("person_separation_planned", {
+                "standing": curated.ACCEPTED_DECISION, "manifest_digest": digest,
+                person_separation.FIELD: unit[person_separation.FIELD],
+            }, str(unit.get("unit_key", unit["unit_id"]))))
         chosen = unit.get("curated_selection")
         if not isinstance(chosen, Mapping):
             continue

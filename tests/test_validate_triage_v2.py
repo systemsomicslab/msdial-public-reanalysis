@@ -1028,7 +1028,7 @@ class ReleaseBundleTests(V2Case):
         (self.campaign / "campaign-manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
         bundle = self.tmp / "bundle"
         curated.write_release(campaign_dir=self.campaign, out=bundle, workspace_root=self.tmp / "analysis",
-                              approved_digest="sha256:" + "0" * 64)
+                              approved_digest="sha256:" + curated.sha256_file(self.campaign / "campaign-manifest.json"))
         return bundle
 
     def check(self, folder: Path, bundle: "vt.ReleaseBundle | None" = None) -> "vt.Report":

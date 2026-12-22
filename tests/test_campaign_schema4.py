@@ -296,6 +296,31 @@ class ReaderTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "0.5.73"):
                     s.review_plan(reader, purpose="test", interactive_pin=pin)
 
+    def test_ic_handoff_preserves_source_fields(self):
+        uid = "b9f144cfdf2419dbae9d"
+        with closing(sqlite3.connect(self.db)) as db, db:
+            db.execute("UPDATE study SET repository='mb_post', accession='MPST000018'")
+            for table in ("analysis_unit", "unit_classification", "unit_projection"):
+                db.execute(f"UPDATE {table} SET unit_id=?", (uid,))
+            db.execute("UPDATE unit_classification SET value='Unknown', state='unknown' "
+                       "WHERE field IN ('separation', 'acquisition_mode')")
+            raw = json.loads(gzip.decompress(db.execute("SELECT payload FROM source_blob").fetchone()[0]))
+            raw = json.dumps({**raw, "chromatography": "IC_Anion exchage mode"}).encode()
+            sha = hashlib.sha256(raw).hexdigest()
+            db.execute("UPDATE source_blob SET source_hash=?, payload=?", (sha, gzip.compress(raw)))
+            db.execute("UPDATE unit_projection SET source_hash=?", (sha,))
+        with closing(s.Reader(self.db)) as reader, patch.object(s.Reader, "class_unit", return_value={
+            "samples": [{"raw_file": "new.mzML"}], "analysis_inputs": [{"path": "new.mzML"}]}), patch.object(s, "class_proposal", return_value={
+            "kind": "abstention", "scope": "original_scope", "proposal_id": "fresh", "assignment_count": 1,
+            "requires_approval": True, "approved": False, "proposal": {"status": "proposed"}}):
+            output = self.root / "review"
+            result = s.write_review(reader, output, purpose="test", interactive_pin={"version": "0.5.75", "commit": "x"})
+            self.assertEqual(result["units"][0]["tier"], "header_pending")
+            handoff = json.loads((output / f"handoffs/{uid}.json").read_bytes())
+            self.assertEqual(handoff["technical_settings"]["separation"], "Unknown")
+            self.assertEqual(handoff["technical_settings"]["acquisition_mode"], "Unknown")
+            self.assertEqual(handoff["person_decided_separation_request"]["campaign_separation"], "LC-MS")
+
     def test_dry_run_has_no_approval_and_fresh_digest(self):
         with closing(s.Reader(self.db)) as reader, patch.object(s.Reader, "class_unit", return_value={
             "samples": [{"raw_file": "new.mzML"}], "analysis_inputs": [{"path": "new.mzML"}]}), patch.object(s, "class_proposal", return_value={

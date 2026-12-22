@@ -261,7 +261,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
-from . import curated
+from . import curated, person_separation
 from . import ledger as ledger_module
 from . import policy
 
@@ -670,6 +670,7 @@ class Runner:
         self._download_only_units: dict[str, dict[str, Any]] | None = None
         # What the approval recorded of each polarity-split child (its polarity_split_planned event), by unit key.
         self._polarity_split_units: dict[str, dict[str, Any]] | None = None
+        self._separation_units: dict[str, dict[str, Any]] | None = None
         self._resource_retry_at = None
         self._resource_failures = 0
         self._resource_reason = ''
@@ -4204,6 +4205,17 @@ class Runner:
 
     # ---- records --------------------------------------------------------------------------------------
 
+    def _separation_provenance(self, unit: Mapping[str, Any]) -> dict[str, Any]:
+        key = unit.get("parent_unit_key") or unit["unit_key"]
+        field = person_separation.FIELD
+        # Approval records the frozen request even if the manifest later becomes unreadable.
+        if self._separation_units is None:
+            self._separation_units = {
+                event["unit_key"]: _loads(event["detail_json"])[field]
+                for event in self.ledger.events("person_separation_planned")
+            }
+        return {field: self._separation_units[key]} if key in self._separation_units else {}
+
     def _record_run(
         self, unit: Mapping[str, Any], status: str, exit_code: int | None, *, job_id: str | None = None,
         final: bool = True,
@@ -4236,6 +4248,7 @@ class Runner:
             "msdial_version": _console_version(self.pins.get("console") or {}),
             "mztab_path": mztab_path, "mztab_sha256": mztab_sha256,
             "provenance": {
+                **self._separation_provenance(unit),
                 "campaign_id": self.campaign["campaign_id"], "approval_id": self.approval["approval_id"],
                 "manifest_digest": self.campaign["manifest_digest"],
                 "console_sha256": str((self.pins.get("console") or {}).get("binary_sha256") or ""),
@@ -4290,6 +4303,7 @@ class Runner:
         outputs = bool(unit.get("outputs_produced"))
         record = {
             "schema": UNIT_RECORD_SCHEMA,
+            **self._separation_provenance(unit),
             "campaign_id": self.campaign["campaign_id"],
             "approval_id": self.approval["approval_id"],
             "manifest_digest": self.campaign["manifest_digest"],

@@ -40,6 +40,7 @@ EXPANDER_PATH = "scripts/expand-triage-spec.py"
 DIGEST_PATH = "scripts/triage-digest.py"
 # What a session's code tree holds (run-triage-agent.py CODE_FILES), copied into a released-code folder as well.
 CODE_FILES = (EXPANDER_PATH, DIGEST_PATH, "scripts/triage-spec-server.py", "scripts/validate-triage.py", "scripts/campaign/person_acquisition.py",
+              "scripts/campaign/person_separation.py",
               "schemas/msdial-unit-triage.v1.json", "schemas/msdial-unit-triage.v2.json", SCHEMA_PATH)
 FIXTURES = ROOT / "tests" / "fixtures" / "triage-eval"
 CATALOG_SERVER = "msdial-repository-catalog"
@@ -280,7 +281,7 @@ def _module(name: str, path: Path) -> Any:
 FINISHED_AT = "2026-11-16T09:10:00+09:00"  # write_record's finished_at: the expansion's decided_at
 # What the expander and the digest script read beside themselves (validate-triage.py SPEC_CODE_TREE), bound by sha256.
 SPEC_CODE_TREE = ("scripts/validate-triage.py", "schemas/msdial-unit-triage.v1.json", "schemas/msdial-unit-triage.v2.json",
-                  SCHEMA_PATH, "scripts/campaign/person_acquisition.py")
+                  SCHEMA_PATH, "scripts/campaign/person_acquisition.py", "scripts/campaign/person_separation.py")
 
 
 def tree(files: Mapping[str, bytes]) -> dict[str, str]:

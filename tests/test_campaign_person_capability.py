@@ -27,6 +27,22 @@ class CapabilityTests(unittest.TestCase):
     guard = "_person_acquisition_interactive_problem"
     required = "person_acquisition_required"
 
+    def test_separation_requires_exact_marker_and_boolean_pin(self):
+        from campaign import policy
+
+        flag = "person_decided_separation"
+        marker = "campaign_person_decided_separation"
+        for value in (True, "other", None, marker):
+            module = types.SimpleNamespace(PERSON_DECIDED_SEPARATION_CAPABILITY=value)
+            self.assertIs(ports.person_decided_separation(module), value == marker)
+        for value in (False, None, 1, "true", True):
+            pins = {"interactive": {flag: value}}
+            unit = {"unit_id": "synthetic", "person_decided_separation_request": {}}
+            problems = plan.approval_problems({"pins": pins, "units": [unit]}, [])
+            self.assertEqual(any(marker in problem for problem in problems), value is not True)
+            self.assertFalse(plan._person_separation_interactive_problem(pins, [{}]))
+        self.assertIn("interactive." + flag, policy.pin_differences({"interactive": {flag: True}}, {}))
+
     def test_probe_checks_exact_code_marker_not_release(self):
         for marker, expected in ((None, False), (True, False), ("other", False), (self.capability, True)):
             with self.subTest(marker=marker):
@@ -104,6 +120,11 @@ class CapabilityTests(unittest.TestCase):
         self.assertFalse(any(self.capability in message for message in plan.approval_problems(manifest, [])))
 
     def test_verify_env_reads_the_recorded_pin_from_a_real_ledger_campaign_row(self):
+        for capability in ("person_decided_acquisition", "person_member_reassignment", "person_decided_separation"):
+            with self.subTest(capability=capability):
+                self.check_environment(capability)
+
+    def check_environment(self, capability):
         from unittest.mock import MagicMock
 
         cli = plans.runner_cli
@@ -111,7 +132,7 @@ class CapabilityTests(unittest.TestCase):
             with tempfile.TemporaryDirectory() as temporary:
                 world = campaign_fakes.World(Path(temporary), ["synthetic-unit"])
                 if requested is not None:
-                    world.campaign["pins"]["interactive"][self.pin] = requested
+                    world.campaign["pins"]["interactive"][capability] = requested
                 with ledger.Ledger(Path(temporary) / "environment.sqlite", durable=False) as book:
                     book.create(world.campaign, world.approval, world.units, world.groups,
                                 "2026-12-15T00:00:00+00:00")
@@ -123,7 +144,7 @@ class CapabilityTests(unittest.TestCase):
                     environment.campaign = campaign
                     capabilities = dict.fromkeys(("classify_preflight", "preflight_authorization", "disposition_hold",
                                                   "authorized_cleanup"), True)
-                    capabilities[self.pin] = supported
+                    capabilities[capability] = supported
                     environment.interactive.capabilities.return_value = capabilities
                     environment.backend = None
                     output = io.StringIO()
@@ -135,7 +156,7 @@ class CapabilityTests(unittest.TestCase):
                         environment.catalog.lock_module.campaign_lock_status.return_value = {}
                         code = cli.command_verify_env(types.SimpleNamespace())
                     report = json.loads(output.getvalue())
-                    expected = [self.pin] if requested and not supported else []
+                    expected = [capability] if requested and not supported else []
                     self.assertEqual(report["missing_capabilities"], expected)
                     self.assertEqual(code, cli.EXIT_ENVIRONMENT if expected else cli.EXIT_OK)
 
