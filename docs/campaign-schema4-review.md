@@ -82,6 +82,10 @@ Check the actual deployed commit, not only whether a stacked PR says merged.
 Interactive's current schema-4 entry guard may still refuse review dispositions
 for changed scope or study-text-only targeted evidence; reconcile those guards
 explicitly before activation, never omit dispositions to sneak past them.
+The same guard (`verify_handoff`) refuses the eight author-decided IC units, whose
+Catalog separation stays Unknown, before it reads their approved decision
+(`docs/campaign-ic-separation.md`). It fails closed; settle it before Interactive is
+given a schema-4 Catalog.
 
 ## Inventory interpretation
 
