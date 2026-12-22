@@ -1202,7 +1202,7 @@ def parse_transcript(data: bytes) -> Transcript:
     order: list[str] = []
     models: list[str] = []
     problems: list[str] = []
-    for number, line in enumerate(data.decode("utf-8-sig", "replace").splitlines(), start=1):
+    for number, line in enumerate(validator.json_lines(data.decode("utf-8-sig", "replace")), start=1):
         if not line.strip():
             continue
         try:
@@ -1465,7 +1465,7 @@ def redact_transcript(data: bytes, scrub: Scrubber) -> bytes:
     The record's tool_calls and stored results are read from these bytes, so they are what the released transcript
     shows by construction."""
     lines = []
-    for line in data.decode("utf-8-sig", "replace").splitlines():
+    for line in validator.json_lines(data.decode("utf-8-sig", "replace")):
         if not line.strip():
             continue
         try:
