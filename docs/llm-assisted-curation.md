@@ -1522,7 +1522,9 @@ From skill 2.2.0, a revision prompt lists kept groups also used by unrevised sib
 included). Shared evidence/rationale stays unchanged; the answer belongs in the revised unit's own fields.
 The in-session checker receives only SHA-256 fingerprints of each unrevised unit's `expander.comparable` bytes,
 in a separate SHA-bound private harness context. It reports X-SCOPE on any changed/missing sibling before the
-agent finishes. Full wrapper expansion and T-SPEC replay still enforce the original scope independently.
+agent finishes. Full wrapper expansion and T-SPEC replay still enforce the original scope independently. The context
+also carries the revision's `purpose`: it is a field of every payload, so the check has to expand with the same one,
+and a unit whose current payload states another purpose is still reported as changed.
 
 Conservative defaults: an answer to `triage_header_disagreement` does not settle `folder_header_disagreement`
 (T-HEADER) or `ms1_only`. Each needs a separate person answer; header facts do not authorize clearing either flag.
