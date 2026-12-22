@@ -14,9 +14,10 @@ review-log prefix. A sibling must explicitly exclude the same row/member for
 the new owner, and no latest sibling payload may still keep it, including a QC.
 The row's person evidence names the code, or cites the answer's review-log entry
 (`name_token_disputed (review log entry N)` or `review log entry N
-(name_token_disputed)`); a cited entry must be the answer that settles the member.
-A cited answer whose member no sibling gives away was settled inside its own unit
-and freezes no request.
+(name_token_disputed)`). It cites the latest answer about the member, and no entry
+but applied answers about it; an answer recorded later on a payload that is ready
+again counts too. With no sibling giving the member away, the dispute was settled
+inside its own unit and freezes no request, whatever the wording.
 
 Planning and approval require `person_member_reassignment: true` in the pinned
 Interactive only when this request is present. The value is determined from the
