@@ -1032,7 +1032,7 @@ def build_session(root: Path, code: CodeSnapshot, triage_inputs: Path, offered: 
                   servers: Mapping[str, Mapping[str, Any]], claude: list[str], model: str | None,
                   probe: Callable[[Mapping[str, Any]], dict[str, Any]], effort: str | None = None,
                   code_dir: Path | None = None, *, revision_answers: Mapping[str, list[str]] | None = None,
-                  protected_units: Mapping[str, str] | None = None) -> Session:
+                  protected_units: Mapping[str, str] | None = None, purpose: str | None = None) -> Session:
     root = long_path(root)
     work, inputs, out, harness = root / "work", root / "inputs", root / "out", root / "harness"
     for folder in (work, inputs, out, harness):
@@ -1045,7 +1045,9 @@ def build_session(root: Path, code: CodeSnapshot, triage_inputs: Path, offered: 
         answer_context = (path, sha256_bytes(data))
     scope_context = None
     if protected_units is not None:
-        data = curated.canonical_json({"schema": "msdial-triage-preview-scope.v1", "protected_sha256": protected_units})
+        # The purpose is one of the fields a fingerprint covers: the check has to expand with the one expand_session uses.
+        data = curated.canonical_json({"schema": "msdial-triage-preview-scope.v2", "protected_sha256": protected_units,
+                                       "purpose": purpose})
         path = harness / "revision-scope.json"
         path.write_bytes(data)
         scope_context = (path, sha256_bytes(data))
@@ -1852,9 +1854,10 @@ def expand_session(session: Session, result: SessionResult, code_dir: Path, inpu
 def _prepare_session(session_root: Path, triage_inputs: Path, offered: list[Offered], notes: list[str], prompt: bytes,
                      ports: Ports, options: Options, summary: dict[str, Any], code_dir: Path | None = None, *,
                      revision_answers: Mapping[str, list[str]] | None = None,
-                     protected_units: Mapping[str, str] | None = None) -> Session:
+                     protected_units: Mapping[str, str] | None = None, purpose: str | None = None) -> Session:
     session = build_session(session_root, ports.code, triage_inputs, offered, ports.servers, ports.claude, options.model,
-                            ports.probe, options.effort, code_dir, revision_answers=revision_answers, protected_units=protected_units)
+                            ports.probe, options.effort, code_dir, revision_answers=revision_answers, protected_units=protected_units,
+                            purpose=purpose)
     (session.harness / "prompt.md").write_bytes(prompt)
     launch_plan = {"argv": session.argv, "cwd": str(session.work), "env_set": SESSION_ENV,
                    "settings": SESSION_SETTINGS, "denied_tools": session.denied, "servers": session.servers,
@@ -2112,7 +2115,7 @@ def revise_accession(accession: str, triage_dir: Path, session_root: Path, stamp
     for item in plan:
         (inputs_dir / item["unit"] / f"r{item['number']}" / "prompt.md").write_bytes(prompt)
     session = _prepare_session(session_root, inputs_dir, list(offered.values()), [], prompt, ports, options, summary,
-                               code_dir, revision_answers=revision_answers, protected_units=protected_units)
+                               code_dir, revision_answers=revision_answers, protected_units=protected_units, purpose=purpose)
     if options.dry_run:
         summary["status"] = "prepared"
         return summary
