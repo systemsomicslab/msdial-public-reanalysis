@@ -1055,6 +1055,27 @@ class PartTests(unittest.TestCase):
         self.assertEqual(parsed.models, ["m"])
         self.assertEqual(len(parsed.problems), 1)
 
+    def test_a_line_break_character_inside_a_string_does_not_cut_the_message(self) -> None:
+        # U+0085 ends a garbled angstrom sign in some repository texts; U+2028 and U+000B..U+001E also end a str line.
+        content = "column (130\u00c3\u0085, 1.7 um) \u2028 x \u2029 y"
+        lines = [
+            {"type": "assistant", "message": {"model": "m", "content": [{"type": "tool_use", "id": "a", "name": "Read", "input": {"file_path": "x"}}]}},
+            {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "a", "content": content}]}},
+            {"type": "result", "subtype": "success", "is_error": False},
+        ]
+        for newline in ("\n", "\r\n"):
+            data = (newline.join(json.dumps(line, ensure_ascii=False) for line in lines) + newline).encode("utf-8")
+            released = rta.redact_transcript(data, rta.Scrubber([], []))
+            for text in (data, released):
+                parsed = rta.parse_transcript(text)
+                self.assertEqual(parsed.problems, [])
+                self.assertEqual(parsed.calls[0].result["content"], content)
+                entries, files = rta.stored_calls(parsed, "calls")
+                self.assertEqual([(e["status"], e["result_path"]) for e in entries], [("ok", "calls/1.json")])
+                self.assertEqual(json.loads(files["calls/1.json"])["content"], content)
+                self.assertEqual(rta.validator.transcript_tool_names(text), ["Read"])
+                self.assertEqual(rta.validator.transcript_events(text)["calls"][0]["result"]["content"], content)
+
     def test_probe_mcp_reads_the_server_version_and_every_page_of_tools(self) -> None:
         answer = rta.probe_mcp({"type": "stdio", "command": sys.executable, "args": ["-I", str(FAKE_MCP)]}, timeout=60)
         self.assertEqual(answer, {"version": "0.6.1-test", "tools": SERVER_TOOLS, "problem": ""})

@@ -1433,6 +1433,13 @@ def harness_refused(name: str, result: Mapping[str, Any] | None) -> bool:
     return re.search(r"No such tool available: " + re.escape(str(name)) + r"(?![\w-])", text) is not None
 
 
+def json_lines(text: str) -> list[str]:
+    """The lines of a JSON Lines text: split at LF only (a CR before it is white space to json). str.splitlines() also
+    splits at U+0085, U+2028 and other characters that JSON allows unescaped inside a string; a repository's own text
+    can hold them (a garbled angstrom sign ends in U+0085), and the message that quotes it then read as no message."""
+    return text.split("\n")
+
+
 def transcript_tool_names(data: bytes) -> list[str]:
     """The tool calls a harness transcript (JSON lines) shows, in order: every {"type": "tool_use", "name": ...} block,
     once per id."""
@@ -1454,7 +1461,7 @@ def transcript_tool_names(data: bytes) -> list[str]:
             for item in value:
                 walk(item)
 
-    for line in data.decode("utf-8", "replace").splitlines():
+    for line in json_lines(data.decode("utf-8", "replace")):
         if not line.strip():
             continue
         try:
@@ -1527,7 +1534,7 @@ def transcript_events(data: bytes) -> dict[str, Any]:
     calls: dict[str, dict[str, Any]] = {}
     order: list[str] = []
     models: list[str] = []
-    for line in data.decode("utf-8-sig", "replace").splitlines():
+    for line in json_lines(data.decode("utf-8-sig", "replace")):
         if not line.strip():
             continue
         try:
