@@ -12,8 +12,9 @@ checks structure and payload consistency, while what the evidence means still go
     python -I scripts/triage-spec-server.py --inputs <session inputs> --out <session out> [--work <session work>]
         [--skill-version <x.y.z>]
 
-A revision may supply SHA-bound fingerprints of unrevised units. The checker compares expander.comparable bytes
-before payload validation; the wrapper and T-SPEC still independently enforce X-SCOPE after the session.
+A revision may supply SHA-bound fingerprints of unrevised units, with the analysis purpose the wrapper expands the
+spec with. The checker compares expander.comparable bytes, which hold the purpose, before payload validation; the
+wrapper and T-SPEC still independently enforce X-SCOPE after the session.
 """
 
 from __future__ import annotations
@@ -88,27 +89,30 @@ def read_answer_codes(path: Path | None, expected_sha256: str | None) -> dict[st
     return codes
 
 
-def read_protected_units(path: Path | None, expected_sha256: str | None) -> dict[str, str] | None:
+def read_scope_context(path: Path | None, expected_sha256: str | None) -> tuple[dict[str, str] | None, str | None]:
+    """The unrevised units' fingerprints, and the purpose the wrapper writes into every payload of this revision."""
     if path is None and expected_sha256 is None:
-        return None
+        return None, None
     if path is None or expected_sha256 is None:
         raise ValueError("Preview scope context needs both a file and its SHA-256")
     data = path.read_bytes()
     if hashlib.sha256(data).hexdigest() != expected_sha256:
         raise ValueError("Preview scope context changed")
     value = json.loads(data)
-    if not isinstance(value, dict) or set(value) != {"schema", "protected_sha256"} or value["schema"] != "msdial-triage-preview-scope.v1":
+    if not isinstance(value, dict) or set(value) != {"schema", "protected_sha256", "purpose"} or value["schema"] != "msdial-triage-preview-scope.v2":
         raise ValueError("Invalid preview scope context")
     hashes = value["protected_sha256"]
     if not isinstance(hashes, dict) or any(not isinstance(unit, str) or not isinstance(digest, str)
             or not re.fullmatch(r"[0-9a-f]{64}", digest) for unit, digest in hashes.items()):
         raise ValueError("Preview scope context contains something other than unit/SHA-256 pairs")
-    return hashes
+    if value["purpose"] is not None and not isinstance(value["purpose"], str):
+        raise ValueError("Preview scope context contains a purpose that is not text")
+    return hashes, value["purpose"]
 
 
 def check(spec_file: str, inputs: Path, out: Path, work: Path | None, skill_version: str, *,
           preview_answered_codes: dict[str, list[str]] | None = None,
-          protected_unit_sha256: dict[str, str] | None = None) -> dict[str, Any]:
+          protected_unit_sha256: dict[str, str] | None = None, purpose: str | None = None) -> dict[str, Any]:
     named = Path(spec_file)
     candidates = [named] if named.is_absolute() else [*([work / named] if work else []), out / named.name]
     path = next((p for p in candidates if p.is_file() and _inside(p, out)), None)
@@ -118,7 +122,8 @@ def check(spec_file: str, inputs: Path, out: Path, work: Path | None, skill_vers
     if not validator.is_spec_file(path.name):
         return {"ok": False, "findings": [{"code": "X-SCHEMA", "unit": None,
                                            "message": f"{path.name} is not named <accession>.spec.json or .spec.r<N>.json"}]}
-    ctx = expander.ExpansionContext(decided_at="1970-01-01T00:00:00+00:00", model="check", skill_version=skill_version)
+    ctx = expander.ExpansionContext(decided_at="1970-01-01T00:00:00+00:00", model="check", skill_version=skill_version,
+                                    purpose=purpose)
     result = expander.expand(path.read_bytes(), expander.inputs_from_dir(inputs), ctx, spec_name=path.name)
     if not result.ok:
         found = [f.as_dict() for f in result.findings]
@@ -190,9 +195,9 @@ def main(argv: list[str] | None = None) -> int:
             arguments = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
             try:
                 codes = read_answer_codes(args.answered_codes, args.answered_codes_sha256)
-                protected = read_protected_units(args.protected_units, args.protected_units_sha256)
+                protected, purpose = read_scope_context(args.protected_units, args.protected_units_sha256)
                 answer = check(str(arguments.get("spec_file") or ""), args.inputs, args.out, args.work, args.skill_version,
-                               preview_answered_codes=codes, protected_unit_sha256=protected)
+                               preview_answered_codes=codes, protected_unit_sha256=protected, purpose=purpose)
                 error = False
             except Exception as exc:  # noqa: BLE001 - the session gets the failure as a tool error, never a crash
                 answer = {"ok": False, "error": f"{type(exc).__name__}: {exc}",
