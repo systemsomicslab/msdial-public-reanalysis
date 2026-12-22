@@ -512,7 +512,7 @@ class DigestTests(unittest.TestCase):
         self.assertIn("Raw-like names with an MS/MS word (1): MSMS 1 (e.g. Pool_posMSMS.d).", text)
         self.assertIn("Method folder CORE_pos_MSb_1.m: in 2 vendor folder(s) (e.g. S1_posMS.d); words MS.", text)
         self.assertIn("Method folder CORE_pos_MSMSb_1.m: in 1 vendor folder(s) (e.g. Pool_posMSMS.d); words MSMS.", text)
-        self.assertEqual(dg.DIGEST_VERSION, "1.1.0")
+        self.assertEqual(dg.DIGEST_VERSION, "1.2.0")
 
     def test_waters_and_sciex_product_ion_words(self) -> None:
         # MSe, HDMSe and SONAR are DIA with product-ion spectra; MSn and IDA name MS/MS. None is the MS-only word MS.

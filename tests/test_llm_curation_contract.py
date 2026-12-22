@@ -38,7 +38,7 @@ DOC = ROOT / "docs" / "llm-assisted-curation.md"
 LEDGER_KINDS = (
     "triage_recorded", "triage_validated", "manifest_approved", "unit_reopened", "triage_checked",
     "curated_selection_applied", "header_reconciliation", "cross_unit_verdict", "terminal_refusal", "person_answer",
-    "download_only_planned", "download_only_kept", "polarity_split_planned",
+    "download_only_planned", "download_only_kept", "polarity_split_planned", "person_separation_planned",
 )
 # The review log's kinds and fields, including explicit acquisition consent from #70.
 REVIEW_LOG_KINDS = {
