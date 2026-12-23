@@ -162,7 +162,8 @@ def from_campaigns(campaigns: Path, exclude: Iterable[str] = (), only: Iterable[
         names = {_token(row["unit_key"]), _token(row["workspace"])}
         if chosen and not names & chosen:
             continue
-        unit = Unit(output=Path(row["workspace"]) / "output", name=f"{row['accession']}/{row['unit_key']}", unit_key=row["unit_key"],
+        # The folder and not the unit key names it: a unit that ran again has the same key in another workspace.
+        unit = Unit(output=Path(row["workspace"]) / "output", name=f"{row['accession']}/{Path(row['workspace']).name}", unit_key=row["unit_key"],
                     repository=row["repository"], accession=row["accession"], campaign=campaign["campaign_id"])
         later = sorted(item for item in ran.get(row["catalog_unit_id"], []) if item[0] > created and item[2] != key)
         if later:

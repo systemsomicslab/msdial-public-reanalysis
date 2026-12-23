@@ -93,7 +93,8 @@ the same version, and only what the correction caused is reported as changed.
 **A verdict can turn from pass to fail, and that is not a fault of the repair.** The run-order intensity correlation uses
 the median of all heights above 0 of an injection. A cell that was 0 did not count there; restored it does, and many
 restored values are small, so the median falls, by a different amount in each injection. The median RSD of the QC
-injections can rise too. In 6 of 319 units a verdict changed, in 4 of them this correlation from pass to fail. The end of the output
+injections can rise too. In 18 of 504 finished units a verdict changed, mostly this one. Of the 15 changed
+verdicts of the 211 units looked at more closely, 7 went from pass to fail and 8 from fail to pass. The end of the output
 lists all units with a changed verdict, and the new verdict stands in the new publication report.
 
 Two things the server does are left out: it does not take the new files into the unit's list of retained files, and a
@@ -136,5 +137,7 @@ python -I -X utf8 scripts/repair-gap-filled-zeros.py --campaigns <workspace root
 
 It works at the lowest priority for processor and disk, two units at a time with two threads each (`--jobs`). Measured
 beside other work that kept the computer fully busy: 8 s for a unit with 0.1 GB of chromatograms, 52 s for 1.6 GB,
-106 s for 3.8 GB and 12 min for 18.6 GB (1139 files, up to 2.8 GB of memory). About half of it is the QA. The preview
-estimates the time and the space of all units.
+106 s for 3.8 GB and 12 min for 18.6 GB (1139 files). The unit with the largest chromatograms, 43 GB, took 6 min on a
+computer that was less busy. About half of the time is the QA. A unit takes up to 3.7 GB of memory, so two at a time can take
+about 7.5 GB. The preview estimates the time and the space of all units; for 151 units with 99 GB of chromatograms it said
+37 min and it took 34.

@@ -509,6 +509,7 @@ class CampaignTests(_StandInCase):
         listed = self.root / "invalid.tsv"
         listed.write_text(f"accession\tunit_key\tworkspace\nEX000001\tu\t{self.work / 'u'}\n", encoding="utf-8")
         found, _ = rgf.units.from_campaigns(self.campaigns, rgf.units.read_list(listed))
+        self.assertEqual([unit.name for unit in found], ["EX000001/u", "EX000001/u@two"])
         self.assertEqual([(unit.workspace.name, unit.problem, unit.note) for unit in found],
                          [("u", "excluded by --exclude", "its catalog unit ran again in two"), ("u@two", "", "")])
         listed.write_text("u\n", encoding="utf-8")
