@@ -32,7 +32,7 @@ height, when a file is missing or cut off, when retention times were corrected a
 the run had other settings than the ones the rule was checked for (LC-MS, forced insertion, linear weighted moving
 average). It is refused too when an input has another check sum than the run recorded in
 `provenance/run-manifest.json`, and when more than 10 % of its gap-filled cells (and more than 50) cannot be decided:
-the settings or the files are then not those of the run. In 319 units of the campaigns the largest part was 4.7 %.
+the settings or the files are then not those of the run. In 485 units of the campaigns the largest part was 4.7 %.
 
 Checked against units run twice on the same raw data, with the faulty and with the repaired program: of 12,962 cells
 that differ, 12,719 were corrected to the value of the repaired program and 242 were listed as undecided. Checked against raw data

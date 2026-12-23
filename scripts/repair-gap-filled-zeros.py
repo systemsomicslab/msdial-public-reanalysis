@@ -61,7 +61,7 @@ LISTS = ("gap_filled_zeros_corrected.tsv", "gap_filled_zeros_undecided.tsv")
 SCHEMA = "msdial-gap-filled-zeros-repair.v1"
 PROCESSES = 4  # programs at a time, whatever the options say
 # A unit of which the program cannot decide more than this part of the gap-filled cells does not fit its settings or its
-# files. The largest part in 319 units of the campaigns was 4.7 %. The number keeps a very small unit from being judged by a few cells.
+# files. The largest part in 485 units of the campaigns was 4.7 %. The number keeps a very small unit from being judged by a few cells.
 UNDECIDED_PART, UNDECIDED_CELLS = 0.10, 50
 PATH_LIMIT = 259  # characters, as long as long paths are not switched on in Windows
 GB = 1000**3
