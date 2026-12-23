@@ -42,7 +42,9 @@ of nine units: 96 % of the wrong zeros were corrected, 4 % listed, and about 0.1
 before October 2025, and that can be the peak of a neighbouring compound:
 
 - Of the restored values at or above the minimum peak height, about four in ten lie nearer to another row of the same
-  m/z or are already the detected peak of another row in that file. Of all restored values it is about 6 %.
+  m/z or are already the detected peak of another row in that file. Of all restored values it is about 6 %. The part
+  differs much between units: in the unit with the most files, 80 % of the values at or above the minimum peak height
+  are already the detected peak of another row.
 - About three quarters of the restored tops lie more than 0.02 min outside the retention time range of the row's
   detected peaks.
 
@@ -107,9 +109,11 @@ python -I -X utf8 scripts/repair-gap-filled-zeros.py --campaigns <workspace root
 - `--exclude` takes a workspace or a unit key on every line, or a table with a column of workspaces. In a table only the
   workspace counts, because a unit that ran again has the same key in another workspace.
 - The command can be stopped and repeated: finished units are passed over, a half-made one is made again.
-- One unit that fails does not stop the others. The exit code is then 1, and `--record` holds the reason.
+- One unit that fails does not stop the others. The exit code is then 1, and `--record` holds the reason. A unit whose
+  report cannot be made again fails as a whole; `--no-reports` gives its tables alone.
 - For campaigns the tool must be a clean commit, which every summary names.
 
 It works at the lowest priority for processor and disk, two units at a time with two threads each (`--jobs`). Measured
-beside a running campaign: 8 s for a unit with 0.1 GB of chromatograms, 52 s for 1.6 GB and 106 s for 3.8 GB, of which
-about half is the QA. The preview estimates the time and the space of all units.
+beside other work that kept the computer fully busy: 8 s for a unit with 0.1 GB of chromatograms, 52 s for 1.6 GB,
+106 s for 3.8 GB and 12 min for 18.6 GB (1139 files, up to 2.8 GB of memory). About half of it is the QA. The preview
+estimates the time and the space of all units.

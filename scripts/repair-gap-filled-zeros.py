@@ -57,7 +57,7 @@ SCHEMA = "msdial-gap-filled-zeros-repair.v1"
 PROCESSES = 4  # programs at a time, whatever the options say
 GB = 1000**3
 # Seconds a unit takes, and seconds per GB of its files, with two threads on a busy computer: see the document.
-SECONDS = {"start": 4.0, "chromatograms": 8.0, "tables": 27.0, "qa_table": 150.0}
+SECONDS = {"start": 4.0, "chromatograms": 9.0, "tables": 27.0, "qa_table": 190.0}
 LISTS_PER_TABLE_BYTE = 0.05
 
 
@@ -285,7 +285,7 @@ def _refused(message: str) -> int:
 def main(arguments: list[str]) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
-            stream.reconfigure(encoding="utf-8", errors="replace")
+            stream.reconfigure(encoding="utf-8", errors="replace", line_buffering=True)  # so that a log can be followed
     options = _parser().parse_args(arguments)
     if (options.output is None) == (options.campaigns is None):
         return _refused("name one output folder, or the folder of the ledgers with --campaigns")
