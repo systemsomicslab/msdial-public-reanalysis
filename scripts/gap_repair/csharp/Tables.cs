@@ -61,7 +61,7 @@ sealed class Tables
     public void Write(List<Cell> undecided, int threads) {
         try {
             Parallel.Invoke(new ParallelOptions { MaxDegreeOfParallelism = threads },
-                () => WriteQa(), () => WriteMzTab(undecided.Count), () => WriteHeights(unit.HeightTable), () => WriteHeights(unit.AlignmentTable), () => WriteLists(undecided));
+                () => WriteQa(), () => WriteMzTab(undecided.Count(c => c.Old < 0.5), undecided.Count(c => c.Old >= 0.5)), () => WriteHeights(unit.HeightTable), () => WriteHeights(unit.AlignmentTable), () => WriteLists(undecided));
         }
         catch (AggregateException e) { var all = e.Flatten().InnerExceptions; throw all.FirstOrDefault(x => x is Refusal) ?? all[0]; }
     }
@@ -126,7 +126,7 @@ sealed class Tables
 
     static string Between(string key, string before, string after) => key.StartsWith(before, StringComparison.Ordinal) && key.EndsWith(after, StringComparison.Ordinal) ? key.Substring(before.Length, key.Length - before.Length - after.Length) : null;
 
-    void WriteMzTab(int undecided) {
+    void WriteMzTab(int undecidedZeros, int undecidedValues) {
         const string name = "the mzTab"; long features = 0, summaries = 0; int software = 0; bool told = false;
         var assays = new Dictionary<int, string>(); var members = new SortedDictionary<int, int[]>();
         int[] inFeature = null, inSummary = null, means = null, deviations = null; int[][] groups = null; int featureId = -1, summaryId = -1;
@@ -136,7 +136,7 @@ sealed class Tables
                 Split(l, out var end); long n = fixes.Sum(x => (long)x.Value.Length); string key = "MTD\tsoftware[" + (software + 1) + "]";
                 w.Write(key + "\t[, , " + tool.Split(' ')[0] + ", " + tool.Split(' ')[1] + "]" + end);
                 w.Write(key + "-setting[1]\tAbundances corrected after the run: " + n + " gap-filled cells stored as 0 were filled again from the stored chromatograms with the former peak rule of MS-DIAL; class means and variations follow" + end);
-                w.Write(key + "-setting[2]\tCells that could not be decided and keep the stored value: " + undecided + end);
+                w.Write(key + "-setting[2]\tGap-filled cells that could not be decided and keep the stored value: " + undecidedZeros + " stored as 0, " + undecidedValues + " with a value" + end);
                 told = true;
             }
             if (l.StartsWith("MTD\t", StringComparison.Ordinal)) {

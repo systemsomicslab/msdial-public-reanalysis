@@ -41,21 +41,21 @@ sealed class Repair
     public static string Whole(double height) => Math.Round(height, 0).ToString(CultureInfo.InvariantCulture);
 
     public void Run() {
-        int rows = unit.Rows.Count; const int block = 256; var spare = new ConcurrentBag<GapFill>();
+        int rows = unit.Rows.Count; var spare = new ConcurrentBag<GapFill>();
         using (var sha = SHA256.Create()) using (var file = new ChromatogramFile(unit.Chromatograms, unit.Files.Length, true)) {
             Refusal.Unless(file.Rows == rows, "the chromatogram file has " + file.Rows + " rows, the peak properties " + rows);
             var scans = Scans(out var covered);
             var head = file.Head(); sha.TransformBlock(head, 0, head.Length, null, 0);
             // One thread reads ahead (and takes the check sum) while the others work on the block before.
-            Task<byte[]> Next(int b) => Task.Run(() => { var x = file.Read(b, Math.Min(rows, b + block)); sha.TransformBlock(x, 0, x.Length, null, 0); return x; });
-            var next = rows > 0 ? Next(0) : null;
-            for (int b = 0; b < rows; b += block) {
-                var bytes = next.GetAwaiter().GetResult(); int from = b;
-                next = b + block < rows ? Next(b + block) : null;
-                var found = new List<Cell>[Math.Min(rows - b, block)];
+            Task<byte[]> Next(int a, int b) => Task.Run(() => { var x = file.Read(a, b); sha.TransformBlock(x, 0, x.Length, null, 0); return x; });
+            int from = 0, to = file.Block(0); var next = rows > 0 ? Next(from, to) : null;
+            while (from < rows) {
+                var bytes = next.GetAwaiter().GetResult(); int start = from, count = to - from;
+                from = to; to = file.Block(from); next = from < rows ? Next(from, to) : null;
+                var found = new List<Cell>[count];
                 try {
                     Parallel.For(0, found.Length, Parallelism, () => spare.TryTake(out var x) ? x : new GapFill(), (i, _, work) => {
-                        found[i] = Decide(from + i, file.Parse(bytes, from, from + i), scans, covered, work); return work;
+                        found[i] = Decide(start + i, file.Parse(bytes, start, start + i), scans, covered, work); return work;
                     }, spare.Add);
                 }
                 catch (AggregateException e) { throw e.Flatten().InnerExceptions[0]; }

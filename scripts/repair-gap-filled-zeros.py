@@ -56,8 +56,8 @@ LISTS = ("gap_filled_zeros_corrected.tsv", "gap_filled_zeros_undecided.tsv")
 SCHEMA = "msdial-gap-filled-zeros-repair.v1"
 PROCESSES = 4  # programs at a time, whatever the options say
 GB = 1000**3
-# Seconds a unit takes with two threads, from three finished units on a busy computer: see the document.
-SECONDS = {"start": 3.0, "chromatograms": 6.0, "tables": 40.0, "qa_table": 150.0}
+# Seconds a unit takes, and seconds per GB of its files, with two threads on a busy computer: see the document.
+SECONDS = {"start": 4.0, "chromatograms": 8.0, "tables": 27.0, "qa_table": 150.0}
 LISTS_PER_TABLE_BYTE = 0.05
 
 

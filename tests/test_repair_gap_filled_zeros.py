@@ -142,6 +142,7 @@ class RuleTests(_Case):
                          [("1", "0", "the stored height is not reproduced"), ("2", "0", "a part of the window is not stored")])
         self.assertGreater(int(listed[0]["Estimated height"]), int(listed[1]["Estimated height"]), "the largest first")
         self.assertEqual(self.summary()["undecided_zeros"]["cells"], 2)
+        self.assertIn("keep the stored value: 2 stored as 0, 0 with a value", (self.corrected / "AlignResult-1.mzTab").read_text(encoding="utf-8"))
 
     def test_the_correction_of_retention_times_is_undone_and_done_again(self) -> None:
         shifts = [0.0, 0.0, 0.2, 0.0]

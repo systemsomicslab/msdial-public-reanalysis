@@ -254,6 +254,14 @@ sealed class ChromatogramFile : IDisposable
 
     long Length(int i) => (i + 1 < start.Length ? start[i + 1] : fs.Length) - start[i];
 
+    /// <summary>The end of the block that starts at row from: at most 256 rows and, beyond the first, 128 MB.</summary>
+    public int Block(int from) {
+        if (from >= start.Length) return from;
+        int to = from + 1; long size = Length(from);
+        while (to < start.Length && to - from < 256 && size + Length(to) <= 1L << 27) size += Length(to++);
+        return to;
+    }
+
     /// <summary>The bytes of rows[from..to), read in one piece.</summary>
     public byte[] Read(int from, int to) {
         long length = start[to - 1] + Length(to - 1) - start[from];
