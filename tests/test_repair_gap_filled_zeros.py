@@ -186,6 +186,45 @@ class RuleTests(_Case):
         self.assertEqual(code, 1)
         self.assertIn("cut off", out)
 
+    def test_a_file_that_is_not_the_one_the_run_recorded_is_refused(self) -> None:
+        # A setting changed after the run, an mzTab without its evidence, a class mean changed by hand: the tables still agree in every height.
+        fixture.write_unit(self.output, example())
+        kept = [path for path in self.output.rglob("*") if path.is_file()]
+        manifest = self.output.parent / "provenance" / "run-manifest.json"
+        manifest.parent.mkdir()
+        # The manifest names the folder of the day of the run, not where this copy lies.
+        manifest.write_text(json.dumps({"output_directory": "X:\\Analysis\\unit\\output", "retained_artifact_inventory": [
+            {"path": "X:\\Analysis\\unit\\output\\" + str(path.relative_to(self.output)), "size_bytes": path.stat().st_size, "sha256": rgf.sha256(path)}
+            for path in kept]}), encoding="utf-8")
+        for name, old, new in (("method.txt", "Smoothing level: 3", "Smoothing level: 5"), ("AlignResult-1.mzTab", "[MS, MS:1003082, MS-DIAL, 5.0]", "[, , other, ]"), ("", "", "")):
+            with self.subTest(name):
+                content = (self.output / name).read_bytes() if name else b""
+                if name:
+                    self.assertIn(old.encode(), content)
+                    (self.output / name).write_bytes(content.replace(old.encode(), new.encode()))
+                code, out, _ = self.script(self.output, "--confirmed")
+                self.assertEqual(code, 1 if name else 0, out)
+                self.assertEqual(self.corrected.exists(), not name)
+                if name:
+                    self.assertIn(f"not the file the run recorded in its manifest (check sum): {name}", out)
+                    (self.output / name).write_bytes(content)
+        self.assertEqual(len(self.summary()["inputs_with_the_check_sum_of_the_run"]), 8)
+
+    def test_a_unit_whose_cells_cannot_be_decided_is_refused(self) -> None:
+        # The signal lies at the centre, so the faulty rule would have found it: the stored 0 has another cause.
+        odd = Row([detected(), detected(), gap(peak(1.0, 3)), gap(peak(1.0, 3))])
+        few = rgf.UNDECIDED_CELLS // 2
+        fixture.write_unit(self.output, [odd] * few)
+        code, out, _ = self.script(self.output, "--confirmed")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"{few * 2} zeros and 0 other cells undecided", out)
+        shutil.rmtree(self.output)
+        fixture.write_unit(self.output, [odd] * (few + 1))
+        code, out, _ = self.script(self.output, "--confirmed")
+        self.assertEqual(code, 1)
+        self.assertIn(f"{few * 2 + 2} of {few * 2 + 2} gap-filled cells cannot be decided", out)
+        self.assertFalse(self.corrected.exists())
+
     def test_other_settings_are_refused(self) -> None:
         for old, new in (("Machine category: LCMS", "Machine category: GCMS"), ("in gap filling: True", "in gap filling: False")):
             with self.subTest(new):
@@ -243,8 +282,8 @@ class _StandInCase(_Case):
             shutil.copyfile(source, destination / source.name)
         for name in rgf.LISTS:
             (destination / name).write_text("header\n", encoding="utf-8")
-        count = {"cells": {"cells": 1}}
-        return {"corrected": count, "undecided_zeros": {"cells": 0}, "gap_filled_cells": 2, "sha256": {}, "seconds": {}}
+        return {"corrected": {"cells": {"cells": 1}}, "undecided_zeros": {"cells": 0}, "undecided_cells_with_a_value": 0, "gap_filled_cells": 2,
+                "old_values_not_reproduced": {"qa_rt": 0, "qa_sn": 0, "mztab_class_values": 0}, "sha256": {}, "seconds": {}}
 
 
 class CommandTests(_StandInCase):
@@ -285,6 +324,96 @@ class CommandTests(_StandInCase):
         self.assertEqual((code, len(self.runs)), (0, 1))
         self.assertIn("1 done before", out)
         self.assertEqual(snapshot(self.output), before)
+
+    def test_one_place_for_two_single_units_keeps_them_apart(self) -> None:
+        other = self.root / "other" / "output"
+        for output in (self.output, other):
+            fixture.write_unit(output, example())
+            code, out, _ = self.script(output, "--place", self.root / "place", "--confirmed")
+            self.assertEqual(code, 0, out)
+            self.assertIn("1 repaired, 0 done before", out)
+        self.assertEqual(self.runs, [self.output, other])
+        self.assertEqual(len(list((self.root / "place").rglob(rgf.SUMMARY))), 2)
+
+    def test_a_folder_that_does_not_fit_is_not_called_done(self) -> None:
+        made = fixture.write_unit(self.output, example())
+        table = made.table("_Height.txt")
+        stamp = table.stat().st_mtime_ns
+
+        def changed_unit() -> None:
+            table.write_bytes(table.read_bytes().replace(b"5000", b"5001", 1))
+            os.utime(table, ns=(stamp + 10**9, stamp + 10**9))
+
+        def summary(**changes: object) -> None:
+            path = self.corrected / rgf.SUMMARY
+            path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), **changes}), encoding="utf-8")
+
+        cases = {
+            "it was made by version 0.9.0 of this tool": lambda: summary(version="0.9.0"),
+            "it was made by another state of version": lambda: summary(program_sources_sha256="0" * 64),
+            "it is not complete: AlignResult-1.mzTab": lambda: (self.corrected / "AlignResult-1.mzTab").unlink(),
+            "it is not complete: AlignResult-1.qa.tsv": lambda: (self.corrected / "AlignResult-1.qa.tsv").write_text("half", encoding="utf-8"),
+            "it was made from other files than the unit has now: AlignResult-1_Height.txt": changed_unit,
+        }
+        self.assertEqual(self.script(self.output, "--confirmed")[0], 0)
+        for reason, damage in cases.items():
+            with self.subTest(reason):
+                damage()
+                before = snapshot(self.output)
+                code, out, _ = self.script(self.output, "--confirmed")
+                self.assertEqual(code, 1, out)
+                self.assertIn("0 to repair, 0 done before, 1 finished but left alone", out)
+                self.assertIn(reason, out)
+                self.assertEqual(snapshot(self.output), before, "without --replace it stays")
+                self.runs.clear()
+                code, out, _ = self.script(self.output, "--confirmed", "--replace")
+                self.assertEqual((code, len(self.runs)), (0, 1), out)
+                self.assertIn("(again: " + reason, out)
+                self.assertIn("1 done before", self.script(self.output)[1])
+        self.assertEqual([path.name for path in self.output.glob("corrected*")], ["corrected"])
+
+    def test_a_unit_that_only_got_new_times_is_still_done(self) -> None:
+        made = fixture.write_unit(self.output, example())
+        self.assertEqual(self.script(self.output, "--confirmed")[0], 0)
+        os.utime(made.table(".mzTab"), ns=(1, 1))
+        code, out, _ = self.script(self.output, "--confirmed")
+        self.assertEqual((code, len(self.runs)), (0, 1), out)
+
+    def test_nothing_that_a_person_put_into_the_folder_is_removed(self) -> None:
+        fixture.write_unit(self.output, example())
+        self.assertEqual(self.script(self.output, "--confirmed")[0], 0)
+        (self.corrected / "AlignResult-1.mzTab").unlink()
+        (self.corrected / "mine.txt").write_text("mine", encoding="utf-8")
+        code, out, _ = self.script(self.output, "--confirmed", "--replace")
+        self.assertEqual((code, len(self.runs)), (1, 1))
+        self.assertIn("it holds files this tool did not write, for example mine.txt", out)
+        self.assertTrue((self.corrected / "mine.txt").is_file())
+
+    def test_a_half_made_folder_with_read_only_files_is_removed(self) -> None:
+        fixture.write_unit(self.output, example())
+        left = self.output / "corrected.partial" / "run" / "provenance" / "run-manifest.json"
+        left.parent.mkdir(parents=True)
+        left.write_text("{}", encoding="utf-8")
+        left.chmod(0o444)
+        code, out, _ = self.script(self.output, "--confirmed")
+        self.assertEqual(code, 0, out)
+        self.assertEqual([path.name for path in self.output.glob("corrected*")], ["corrected"])
+
+    def test_what_a_person_has_to_look_at_stands_at_the_end(self) -> None:
+        fixture.write_unit(self.output, example())
+
+        def odd(*arguments: object) -> dict:
+            return {**self.stand_in(*arguments), "undecided_cells_with_a_value": 1, "old_values_not_reproduced": {"qa_rt": 0, "qa_sn": 2, "mztab_class_values": 0}}
+
+        record = self.root / "record.jsonl"
+        with mock.patch.object(rgf.engine, "run", odd):
+            code, out, _ = self.script(self.output, "--confirmed", "--record", record)
+        self.assertEqual(code, 0)
+        self.assertIn("0 zeros and 1 other cells undecided", out)
+        self.assertIn("do not give (1):\n  unit: qa_sn 2", out)
+        self.assertIn("inputs without a check sum in the manifest of the run (1):", out)
+        line = json.loads(record.read_text(encoding="utf-8"))
+        self.assertEqual((line["undecided_with_a_value"], line["old_values_not_reproduced"]), (1, {"qa_sn": 2}))
 
     def test_a_folder_of_that_name_that_is_not_ours_stays_as_it_is(self) -> None:
         fixture.write_unit(self.output, example())
@@ -340,6 +469,10 @@ class CampaignTests(_StandInCase):
         fixture.write_unit(self.work / folder / "output", example())
         return self.work / folder
 
+    def placed(self, key: str) -> Path:
+        """With --place the last three folders of the workspace are kept."""
+        return self.root / "place" / self.root.name / "analysis" / key / "corrected" / rgf.SUMMARY
+
     def ledger(self, name: str, created: str, *units: dict) -> Path:
         return fixture.write_ledger(self.campaigns, name, created, self.work, list(units))
 
@@ -360,7 +493,8 @@ class CampaignTests(_StandInCase):
         self.assertIn("EX000001/invalid: left alone: its output is invalid", out)
         self.assertEqual(ledger.read_bytes(), content)
         record = [json.loads(line) for line in (self.root / "record.jsonl").read_text(encoding="utf-8").splitlines()]
-        self.assertEqual(sorted((line["unit_key"], line["status"]) for line in record), [("done", "done"), ("held", "done")])
+        self.assertEqual(sorted((line["unit_key"], line["status"]) for line in record),
+                         [("done", "done"), ("held", "done"), ("invalid", "invalid"), ("running", "not_finished")])
 
     def test_the_last_campaign_decides_about_a_workspace(self) -> None:
         workspace = self.unit("twice")
@@ -402,7 +536,8 @@ class CampaignTests(_StandInCase):
             code, out, _ = self.script("--campaigns", self.campaigns, "--confirmed", "--jobs", "1")
         self.assertEqual(code, 1)
         self.assertIn("EX000001/b: NOT REPAIRED: refused: made up", out)
-        self.assertIn("2 repaired, 1 not repaired", out)
+        self.assertIn("2 repaired, 0 done before, 1 not repaired", out)
+        self.assertTrue(out.rstrip().endswith("NOT REPAIRED (1):\n  EX000001/b: refused: made up"), "again at the end, where it is seen")
         self.assertEqual([(self.work / key / "output" / "corrected").is_dir() for key in "abc"], [True, False, True])
 
     def test_another_place_keeps_the_units_apart(self) -> None:
@@ -412,7 +547,58 @@ class CampaignTests(_StandInCase):
         self.assertEqual(code, 0, out)
         self.assertEqual(snapshot(self.work), before)
         for key in "ab":
-            self.assertTrue((self.root / "place" / "example" / "EX000001" / key / "corrected" / rgf.SUMMARY).is_file())
+            self.assertTrue(self.placed(key).is_file())
+
+    def test_two_runs_of_one_unit_get_folders_of_their_own_elsewhere_too(self) -> None:
+        self.ledger("one", "2026-01-01", {"key": "u", "workspace": self.unit("u")})
+        self.ledger("two", "2026-02-01", {"key": "u", "workspace": self.unit("u@two")})
+        for expected in ("2 repaired, 0 done before", "0 repaired, 2 done before"):
+            code, out, _ = self.script("--campaigns", self.campaigns, "--place", self.root / "place", "--confirmed")
+            self.assertEqual(code, 0, out)
+            self.assertIn(expected, out)
+        self.assertTrue(self.placed("u").is_file() and self.placed("u@two").is_file())
+
+    def test_a_finished_unit_that_is_left_alone_counts_as_not_repaired(self) -> None:
+        for key, ending in (("no-table", ".qa.tsv"), ("two-tables", ".mzTab")):
+            table = next((self.unit(key) / "output").glob("*" + ending))
+            table.unlink() if key == "no-table" else shutil.copyfile(table, table.with_name("AlignResult-2.mzTab"))
+        (self.unit("foreign") / "output" / "corrected").mkdir()
+        self.ledger("one", "2026-01-01", *({"key": key, "workspace": self.work / key} for key in ("no-table", "two-tables", "foreign")),
+                    {"key": "excluded", "workspace": self.unit("excluded")}, {"key": "good", "workspace": self.unit("good")})
+        listed, record = self.root / "list.txt", self.root / "record.jsonl"
+        listed.write_text("excluded\n", encoding="utf-8")
+        arguments = ("--campaigns", self.campaigns, "--exclude", listed, "--record", record)
+        code, out, _ = self.script(*arguments)
+        self.assertEqual(code, 0, "a preview")
+        self.assertIn("1 to repair, 0 done before, 1 excluded, 3 finished but left alone", out)
+        self.assertFalse(record.exists())
+        for good in ("done", "done_before"):  # the second time nothing is left to repair, and still not all is well
+            code, out, _ = self.script(*arguments, "--confirmed")
+            self.assertEqual(code, 1, out)
+            self.assertIn("NOT REPAIRED (3):", out)
+            lines = {line["unit_key"]: line for line in map(json.loads, record.read_text(encoding="utf-8").splitlines())}
+            self.assertEqual({key: line["status"] for key, line in lines.items()},
+                             {"no-table": "left_alone", "two-tables": "left_alone", "foreign": "left_alone", "excluded": "excluded", "good": good})
+            self.assertEqual(lines["no-table"]["reason"], "0 files *.qa.tsv instead of one")
+        self.assertEqual(len(self.runs), 1)
+
+    def test_a_path_that_would_be_too_long_is_named_in_the_plan(self) -> None:
+        self.ledger("one", "2026-01-01", {"key": "u", "workspace": self.unit("u")})
+        unit = rgf.units.one(self.work / "u" / "output")
+        needed = rgf.longest_path(unit, rgf.target_of(unit, None), True)
+        figure = unit.output / "corrected.partial" / "run" / "output" / "qa_figures" / rgf.reports.LONGEST_FIGURE
+        self.assertEqual(needed, len(str(figure)))
+        self.assertLess(rgf.longest_path(unit, rgf.target_of(unit, None), False), needed)
+        for limit, code in ((needed, 0), (needed - 1, 1)):
+            with mock.patch.object(rgf, "PATH_LIMIT", limit), mock.patch.object(rgf.reports, "run", lambda job: {"status": "made"}):
+                interactive = self.root / "interactive"
+                (interactive / "msdial_app").mkdir(parents=True, exist_ok=True)
+                (interactive / "msdial_app" / "materials_methods.py").touch()
+                shutil.rmtree(unit.output / "corrected", ignore_errors=True)
+                got, out, err = self.script("--campaigns", self.campaigns, "--interactive", interactive, "--confirmed", reports=True)
+            self.assertEqual(got, code, out + err)
+        self.assertIn(f"a path of {needed} characters", out)
+        self.assertIn("--place", out)
 
     def test_a_ledger_that_cannot_be_read_stops_a_confirmed_run(self) -> None:
         self.ledger("one", "2026-01-01", {"key": "u", "workspace": self.unit("u")})
@@ -479,11 +665,14 @@ class ReportTests(_Case):
         (self.output / "MS_DIAL_publication_report.json").write_text(
             json.dumps({"qa_assessment": {"checks": [{"metric": "zeros", "value": 2, "status": "fail"}]}}), encoding="utf-8")
 
+    def unit_files(self) -> dict[str, tuple[bytes, int]]:
+        return {name: value for name, value in snapshot(self.output.parent).items() if "/corrected/" not in name}
+
     def run_script(self, **settings: str) -> tuple[int, str]:
         (self.output / "workflow-settings.json").write_text(json.dumps({**self.settings, **settings}), encoding="utf-8")
-        before = snapshot(self.output)
+        before = self.unit_files()
         code, out, err = self.script(self.output, "--interactive", self.interactive, "--confirmed", reports=True)
-        self.assertEqual({name: value for name, value in snapshot(self.output).items() if not name.startswith("corrected/")}, before)
+        self.assertEqual(self.unit_files(), before)
         return code, out + err
 
     def test_the_report_is_made_from_the_corrected_tables_and_says_so(self) -> None:
@@ -503,6 +692,49 @@ class ReportTests(_Case):
         self.assertTrue((self.corrected / "qa_figures" / "one.svg").is_file())
         self.assertFalse((self.corrected / "run").exists())
 
+    def test_changed_verdicts_stand_at_the_end_also_for_a_unit_done_before(self) -> None:
+        for expected in ("1 repaired, 0 done before", "0 repaired, 1 done before"):
+            code, out = self.run_script()
+            self.assertEqual(code, 0, out)
+            self.assertIn(expected, out)
+            self.assertIn("QA verdicts changed by the correction (1):\n  unit: zeros", out)
+
+    def test_tables_without_reports_are_not_done_when_reports_are_asked_for(self) -> None:
+        self.run_script()
+        shutil.rmtree(self.corrected)
+        self.assertEqual(self.script(self.output, "--confirmed")[0], 0)
+        self.assertIn("1 done before", self.script(self.output)[1], "the tables alone are what --no-reports asks for")
+        code, out = self.run_script()
+        self.assertEqual(code, 1)
+        self.assertIn("it was made without QA and publication report; --replace makes it again", out)
+        code, out, _ = self.script(self.output, "--interactive", self.interactive, "--confirmed", "--replace", reports=True)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.summary()["report"]["status"], "made")
+        self.assertIn("1 done before", self.script(self.output)[1], "more than --no-reports asks for is done too")
+
+    def test_a_unit_with_read_only_files_is_repaired_and_stays_read_only(self) -> None:
+        # Without the column "In-silico matched" the report step also needs the peak tables, and gets links to them.
+        table = self.output / "AlignResult-1.qa.tsv"
+        table.write_text("".join(line.rpartition("\t")[0] + "\n" for line in table.read_text(encoding="utf-8").splitlines()), encoding="utf-8", newline="")
+        (self.output / "injection.mdpeak").write_text("peaks", encoding="utf-8")
+        manifest = self.output.parent / "provenance" / "run-manifest.json"
+        manifest.parent.mkdir()
+        manifest.write_text("{}", encoding="utf-8")
+        settings = self.output / "workflow-settings.json"
+        settings.write_text(json.dumps({**self.settings, "msp_annotators": ["one"]}), encoding="utf-8")
+        files = [path for path in self.output.parent.rglob("*") if path.is_file()]
+        for path in files:
+            path.chmod(0o444)
+        before = self.unit_files()
+        for arguments in (("--interactive", self.interactive, "--confirmed"), ("--interactive", self.interactive, "--confirmed", "--replace")):
+            code, out, err = self.script(self.output, *arguments, reports=True)
+            self.assertEqual(code, 0, out + err)
+            self.assertEqual(self.summary()["report"]["qa"]["verdicts_changed_by_the_correction"], ["zeros"], "with the original table judged again")
+            self.assertEqual(self.unit_files(), before)
+            self.assertFalse(any(os.access(path, os.W_OK) for path in files))
+            (self.corrected / "AlignResult-1.mzTab").unlink()
+        self.assertEqual([path.name for path in self.output.glob("corrected*")], ["corrected"])
+
     def test_a_report_step_that_writes_into_the_unit_is_stopped(self) -> None:
         code, out = self.run_script(write_to=str(self.root / "elsewhere.txt"))
         self.assertEqual(code, 1)
@@ -517,6 +749,7 @@ class ReportTests(_Case):
         code, out = self.run_script()
         self.assertEqual(code, 0, out)
         self.assertEqual((self.summary()["report"]["status"], self.summary()["report"]["holds"]), ("not_made", ["made_up"]))
+        self.assertIn("no QA and publication report (1):\n  unit: the unit has a standing hold", out)
         self.assertFalse((self.corrected / "MS_DIAL_Materials_and_Methods.txt").exists())
         self.assertTrue((self.corrected / "AlignResult-1.mzTab").is_file())
 

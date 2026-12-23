@@ -7,6 +7,7 @@ folder named by the check sum of the sources.
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import os
@@ -34,6 +35,7 @@ def source_files() -> list[Path]:
     return sorted(path for path in SOURCES.iterdir() if path.suffix in (".cs", ".csproj", ".config"))
 
 
+@functools.cache
 def source_sha256() -> str:
     digest = hashlib.sha256()
     for path in source_files():

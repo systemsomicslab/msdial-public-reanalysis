@@ -6,4 +6,4 @@ reports.py  makes QA and publication report again from the corrected tables, wit
 """
 
 TOOL = "repair-gap-filled-zeros"
-VERSION = "1.0.0"
+VERSION = "1.1.0"

@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -36,6 +37,8 @@ SMALL_FILES = ("workflow-settings.json", "run-manifest.json", "method.txt", "met
                "msp_annotator_settings.tsv", "text_annotator_settings.tsv", "automatic_alignment_rt_correction_summary.tsv",
                "automatic_alignment_rt_correction_anchors.tsv")
 SMALL_ENDINGS = ("_lipidrt_review.tsv", ".mdpeakid.tsv")
+# The longest name among the QA figures, and the name MS-DIAL Interactive writes a figure under before it gets its own.
+LONGEST_FIGURE = "." + "01_detected_features_by_injection.svg" + "." + "0" * 32 + ".writing"
 IN_SILICO_COLUMN = "In-silico matched"
 
 
@@ -70,6 +73,15 @@ def run(job: dict[str, Any]) -> dict[str, Any]:
     except (ValueError, IndexError):
         detail = b"".join(errors).decode("utf-8", "replace").strip()[-1500:]
         return {"status": "failed", "reason": f"the report step ended with code {code}: {detail}"}
+
+
+def paths_used(names: list[str], tables: list[str]) -> list[str]:
+    """The long ones among the paths below the temporary folder that the step uses, for a unit with these files.
+
+    Every file is taken as one of the folder "original": the names are the same in "output", which is shorter.
+    """
+    copied = [name for name in names if name in SMALL_FILES or name.endswith((*SMALL_ENDINGS, ".mdpeak"))]
+    return [os.path.join("run", "output", FIGURES, LONGEST_FIGURE), *(os.path.join("run", "original", name) for name in [*copied, *tables, *WRITTEN])]
 
 
 # ---- inside the process of the step -----------------------------------------------------------------
@@ -134,6 +146,23 @@ def _moved(value: Any, places: list[tuple[str, str]]) -> Any:
     return value
 
 
+def _copy(source: Path, target: Path) -> None:
+    """The content under its old time, but never read-only: such a copy could not be written nor removed again."""
+    shutil.copy2(source, target)
+    os.chmod(target, stat.S_IREAD | stat.S_IWRITE)
+
+
+def _link(source: Path, target: Path) -> None:
+    """A link, or a copy on another volume. A read-only file is copied too: its links are read-only as well."""
+    if os.access(source, os.W_OK):
+        try:
+            os.link(source, target)
+            return
+        except OSError:
+            pass
+    _copy(source, target)
+
+
 def _rewrite(path: Path, record: dict[str, Any]) -> None:
     """New content under the old time: by the times MS-DIAL Interactive tells which files are of the run."""
     times = path.stat()
@@ -148,22 +177,19 @@ def _mirror(job: dict[str, Any], state: dict[str, Any], mirror: Path) -> Path:
     folder.mkdir(parents=True)
     for path in output.iterdir():
         if path.is_file() and (path.name in SMALL_FILES or path.name.endswith(SMALL_ENDINGS)):
-            shutil.copy2(path, folder / path.name)
+            _copy(path, folder / path.name)
     for path in tables:
         os.link(path, folder / path.name)
     manifest = output.parent / "provenance" / "run-manifest.json"
     if manifest.is_file():
         (mirror / "provenance").mkdir()
-        shutil.copy2(manifest, mirror / "provenance" / manifest.name)
+        _copy(manifest, mirror / "provenance" / manifest.name)
     with open(job["qa_table"], encoding="utf-8-sig", errors="replace") as handle:
         columns = handle.readline().rstrip("\r\n").split("\t")
     if IN_SILICO_COLUMN not in columns and state.get("msp_annotators"):
         # The QA then reads the peak table of every injection.
         for path in output.glob("*.mdpeak"):
-            try:
-                os.link(path, folder / path.name)
-            except OSError:
-                shutil.copy2(path, folder / path.name)  # another volume, or one without links
+            _link(path, folder / path.name)
     return folder
 
 
@@ -279,10 +305,7 @@ def _original_table(job: dict[str, Any], folder: Path) -> Path:
         if path.is_file() and (path.suffix == ".mdpeak" or path.name in SMALL_FILES or path.name.endswith(SMALL_ENDINGS)):
             os.link(path, beside / path.name)
     target = beside / Path(job["original_qa_table"]).name
-    try:
-        os.link(job["original_qa_table"], target)
-    except OSError:
-        shutil.copy2(job["original_qa_table"], target)
+    _link(Path(job["original_qa_table"]), target)
     return target
 
 

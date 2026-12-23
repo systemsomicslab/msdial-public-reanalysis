@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import sys
@@ -16,6 +17,8 @@ TABLES = {"height": "_Height.txt", "alignment": ".mdalign", "qa": ".qa.tsv", "mz
 OTHER_INPUTS = ("method.txt", "automatic_alignment_rt_correction_summary.tsv", "automatic_alignment_rt_correction_anchors.tsv")
 PEAK_IDS = ".mdpeakid.tsv"
 CHROMATOGRAMS, PROPERTIES = ".EIC.aef", "_PeakProperties.arf"
+# Why a unit is not repaired. Only the last one is a fault: the unit is finished and wanted, and still nothing is done.
+EXCLUDED, NOT_FINISHED, INVALID, LEFT_ALONE = "excluded", "not_finished", "invalid", "left_alone"
 # What the report step writes, to say how much room it needs.
 REPORT_FILES = ("MS_DIAL_Materials_and_Methods.txt", "MS_DIAL_QA_Results.txt", "MS_DIAL_publication_report.json",
                 "MS_DIAL_publication_reporting_bundle.zip", "Supplementary_Table_MS_DIAL.tsv", "Supplementary_Table_MS_DIAL.xlsx")
@@ -23,7 +26,7 @@ REPORT_FILES = ("MS_DIAL_Materials_and_Methods.txt", "MS_DIAL_QA_Results.txt", "
 
 @dataclass
 class Unit:
-    """One output folder. problem says why it cannot be repaired, note what a person may want to know of it."""
+    """One output folder. problem says why it is not repaired and status of which kind that is, note what a person may want to know of it."""
 
     output: Path
     name: str
@@ -32,7 +35,9 @@ class Unit:
     accession: str = ""
     campaign: str = ""
     problem: str = ""
+    status: str = ""
     note: str = ""
+    names: list[str] = field(default_factory=list)
     files: dict[str, Path] = field(default_factory=dict)
     sizes: dict[str, int] = field(default_factory=dict)
 
@@ -43,6 +48,11 @@ class Unit:
     def table_bytes(self) -> int:
         return sum(self.sizes.get(kind, 0) for kind in TABLES)
 
+    def leave(self, problem: str, status: str = LEFT_ALONE) -> None:
+        """The first reason counts."""
+        if not self.problem:
+            self.problem, self.status = problem, status
+
     def look(self) -> "Unit":
         """Find the files of the unit; a missing or doubled one is its problem."""
         if self.problem:
@@ -50,8 +60,9 @@ class Unit:
         try:
             names = os.listdir(self.output)
         except OSError as error:
-            self.problem = f"the output folder cannot be read ({type(error).__name__})"
+            self.leave(f"the output folder cannot be read ({type(error).__name__})")
             return self
+        self.names = names
         for kind, ending in {**TABLES, "peak_ids": PEAK_IDS}.items():
             self._one(kind, [self.output / name for name in names if name.endswith(ending)], "*" + ending)
         deep = [Path(folder) / name for folder, _, inside in os.walk(self.output) for name in inside
@@ -62,7 +73,7 @@ class Unit:
             if name in names:
                 self.files[name] = self.output / name
         if "method.txt" not in self.files:
-            self.problem = self.problem or "no method.txt"
+            self.leave("no method.txt")
         for kind, path in self.files.items():
             self.sizes[kind] = path.stat().st_size
         reports = [self.output / name for name in REPORT_FILES if name in names]
@@ -74,12 +85,27 @@ class Unit:
     def _one(self, kind: str, found: list[Path], pattern: str) -> None:
         if len(found) == 1:
             self.files[kind] = found[0]
-        elif not self.problem:
-            self.problem = f"{len(found)} files {pattern} instead of one"
+        else:
+            self.leave(f"{len(found)} files {pattern} instead of one")
 
-    def fingerprint(self) -> dict[str, tuple[int, int]]:
-        """Size and time of every input, to notice a unit that changes while it is read."""
-        return {kind: (path.stat().st_size, path.stat().st_mtime_ns) for kind, path in self.files.items()}
+    def below(self, kind: str) -> str:
+        return self.files[kind].relative_to(self.output).as_posix()
+
+    def stamps(self) -> dict[str, list[int]]:
+        """Size and time of every input, to notice a unit that changes while it is read or after it was repaired."""
+        return {self.below(kind): [path.stat().st_size, path.stat().st_mtime_ns] for kind, path in self.files.items()}
+
+    def recorded_sha256(self) -> dict[str, str]:
+        """The check sums the run recorded of its kept files, for the inputs it names; empty for a unit without such a record."""
+        try:
+            manifest = json.loads((self.workspace / "provenance" / "run-manifest.json").read_text(encoding="utf-8-sig"))
+        except FileNotFoundError:
+            return {}
+        # The record names the folder as it was on the day of the run; the unit may have been moved or copied since.
+        folder = _token(str(manifest.get("output_directory") or self.output)) + os.sep
+        kept = {_token(str(item["path"])): str(item["sha256"]).lower() for item in manifest.get("retained_artifact_inventory") or [] if item.get("sha256")}
+        found = {kind: kept.get(folder + os.path.normcase(path.relative_to(self.output))) for kind, path in self.files.items()}
+        return {kind: digest for kind, digest in found.items() if digest}
 
 
 def one(output: Path) -> Unit:
@@ -142,13 +168,13 @@ def from_campaigns(campaigns: Path, exclude: Iterable[str] = (), only: Iterable[
         if later:
             unit.note = f"its catalog unit ran again in {later[-1][1]}"
         if names & dropped:
-            unit.problem = "excluded by --exclude"
+            unit.leave("excluded by --exclude", EXCLUDED)
         elif row["state"] == campaign_ledger.INVALIDATED_AFTER_DONE:
-            unit.problem = "its output is invalid (invalidated_after_done)"
+            unit.leave("its output is invalid (invalidated_after_done)", INVALID)
         elif row["state"] not in campaign_ledger.TERMINAL_STATES:
-            unit.problem = f"not finished ({row['state']})"
+            unit.leave(f"not finished ({row['state']})", NOT_FINISHED)
         elif not _inside(row["workspace"], campaign["workspace_root"]):
-            unit.problem = "its workspace is outside the workspace root of its campaign"
+            unit.leave("its workspace is outside the workspace root of its campaign")
         units.append(unit.look())
     return sorted(units, key=lambda unit: (unit.repository, unit.accession, unit.unit_key)), unreadable
 

@@ -30,7 +30,9 @@ reproduced, when a flat stretch is decided only by the rounding of the stored nu
 0. Detected cells are never touched. A unit is refused as a whole when a table does not agree with the binary in any
 height, when a file is missing or cut off, when retention times were corrected and the record of it is missing, or when
 the run had other settings than the ones the rule was checked for (LC-MS, forced insertion, linear weighted moving
-average).
+average). It is refused too when an input has another check sum than the run recorded in
+`provenance/run-manifest.json`, and when more than 10 % of its gap-filled cells (and more than 50) cannot be decided:
+the settings or the files are then not those of the run. In 319 units of the campaigns the largest part was 4.7 %.
 
 Checked against units run twice on the same raw data, with the faulty and with the repaired program: of 12,962 cells
 that differ, 12,719 were corrected to the value of the repaired program and 242 were listed as undecided. Checked against raw data
@@ -64,10 +66,15 @@ By default `corrected`, beside the tables of the unit (`--place` puts it elsewhe
 | `*_Height.txt`, `*.mdalign`, `*.qa.tsv`, `*.mzTab` | The four tables. Everything that is not corrected is the same byte for byte. In the mzTab the class means and variations follow, and `software[n]` with its settings names this tool, its version and the number of cells. |
 | `gap_filled_zeros_corrected.tsv` | Every changed cell: row, file, height and retention time before and after, area, the row of which the new top is already the detected peak in this file, and the distance to the retention time range of the row's detected peaks. |
 | `gap_filled_zeros_undecided.tsv` | Every undecided cell with the reason and the estimated height. Cells stored as 0 come first, the largest estimate at the top. |
-| `gap_filled_zeros_summary.json` | Counts by size, SHA-256 of all inputs and outputs, version and commit of the tool, QA verdicts before and after. |
+| `gap_filled_zeros_summary.json` | Counts by size, SHA-256, size and time of all inputs, SHA-256 and size of all outputs, version and commit of the tool, QA verdicts before and after. |
 | `qa_figures/`, `MS_DIAL_*`, `Supplementary_Table_MS_DIAL.*` | QA figures and publication report, made again from the corrected QA table. Methods and QA results carry a paragraph about the correction. |
 
 The folder appears under its name only when it is complete; until then it is called `corrected.partial`.
+
+The next run calls a unit done only when its folder fits: made by the same version of the tool, from the files the unit
+has now, with every output in it, and with the reports when they are asked for. Otherwise it names the reason, leaves the
+folder as it is and counts the unit as not repaired. `--replace` removes such a folder and makes it again, unless it holds
+a file this tool did not write.
 
 The gate (`scripts/verify-run-invariants.py`) reads the unit's own tables and gives the same report with and without the
 new folder. A program that searches the output folder with all its subfolders finds two mzTab files from then on.
@@ -83,8 +90,15 @@ the new one differs only in the values that follow from the corrected cells and 
 can also change the text. When a QA verdict differs from the one of the run, the original table is judged again with
 the same version, and only what the correction caused is reported as changed.
 
+**A verdict can turn from pass to fail, and that is not a fault of the repair.** The run-order intensity correlation uses
+the median of all heights above 0 of an injection. A cell that was 0 did not count there; restored it does, and many
+restored values are small, so the median falls, by a different amount in each injection. The median RSD of the QC
+injections can rise too. In 6 of 319 units a verdict changed, in 4 of them this correlation from pass to fail. The end of the output
+lists all units with a changed verdict, and the new verdict stands in the new publication report.
+
 Two things the server does are left out: it does not take the new files into the unit's list of retained files, and a
-unit with a standing hold of its finalisation gets its tables but no report.
+unit with a standing hold of its finalisation gets its tables but no report. The end of the output names such units; when
+the hold is released, remove the folder and repeat the command.
 
 ## How to run
 
@@ -109,8 +123,15 @@ python -I -X utf8 scripts/repair-gap-filled-zeros.py --campaigns <workspace root
 - `--exclude` takes a workspace or a unit key on every line, or a table with a column of workspaces. In a table only the
   workspace counts, because a unit that ran again has the same key in another workspace.
 - The command can be stopped and repeated: finished units are passed over, a half-made one is made again.
-- One unit that fails does not stop the others. The exit code is then 1, and `--record` holds the reason. A unit whose
-  report cannot be made again fails as a whole; `--no-reports` gives its tables alone.
+- One unit that fails does not stop the others. The exit code is 0 only when every finished unit that is not excluded is
+  repaired, now or before. It is 1 also when a unit was left alone because a file is missing or doubled or because of a
+  folder that does not fit. These units stand once more at the end of the output.
+- `--record` gets one line for every unit of the plan at each confirmed run: repaired, done before, excluded, not finished,
+  left alone or failed, with the reason. The last line of a unit counts.
+- A unit whose report cannot be made again fails as a whole; `--no-reports` gives its tables alone.
+- The plan refuses a unit for which a path of more than 259 characters would be needed. The longest one of the campaigns
+  has 254 (a temporary name of a QA figure). `--place` with a short folder helps; it keeps repository, accession and unit
+  as folders.
 - For campaigns the tool must be a clean commit, which every summary names.
 
 It works at the lowest priority for processor and disk, two units at a time with two threads each (`--jobs`). Measured
