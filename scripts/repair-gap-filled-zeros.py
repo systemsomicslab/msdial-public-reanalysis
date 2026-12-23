@@ -539,4 +539,5 @@ def _work(todo: list[tuple[units.Unit, Path]], shared: dict[str, Any], options: 
 
 
 if __name__ == "__main__":
+    reports.give_way()  # it takes the check sums of all inputs and outputs
     sys.exit(main(sys.argv[1:]))

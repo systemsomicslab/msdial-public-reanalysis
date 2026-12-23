@@ -86,7 +86,8 @@ def paths_used(names: list[str], tables: list[str]) -> list[str]:
 
 # ---- inside the process of the step -----------------------------------------------------------------
 
-def _give_way() -> None:
+def give_way() -> None:
+    """The lowest priority for processor and disk, for this process."""
     if os.name != "nt":
         return
     import ctypes
@@ -313,7 +314,7 @@ def _main() -> int:
     job = json.loads(sys.stdin.buffer.readline().decode("utf-8"))
     # The next read ends only when the script that started this is gone.
     threading.Thread(target=lambda: (sys.stdin.buffer.read(), os._exit(4)), daemon=True).start()
-    _give_way()
+    give_way()
     partial = Path(job["partial"])
     _only_write_in(partial)
     try:
