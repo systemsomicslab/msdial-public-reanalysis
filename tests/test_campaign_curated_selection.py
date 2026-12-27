@@ -116,6 +116,19 @@ def aligned_docs(accession: str = ACCESSION, docs: dict | None = None, *, with_r
     return docs, rows
 
 
+def with_out_of_scope(docs: dict, unit: str) -> dict:
+    """`docs` with one unit out of the campaign's scope: it keeps no file, and no other unit names its files as its own."""
+    reason = {"reason": "other", "belongs_to_unit": None, "detail": "a fixed list of targets"}
+    for item in docs[unit]["rows"]:
+        docs[unit]["excluded_rows"].append({key: item[key] for key in ("row_index", "sample_id", "raw_file", "member_path")} | reason)
+    docs[unit].update(status="out_of_scope", rows=[])
+    for doc in docs.values():
+        for item in doc["excluded_rows"]:
+            if item["belongs_to_unit"] == unit:
+                item.update(reason)
+    return docs
+
+
 def keep_triaged_handoffs(triage_root: Path, accession: str = ACCESSION, *, with_rows: bool = True) -> None:
     """Keep, at inputs\\<unit_id>\\handoff.json, the handoff each aligned_docs triage was made from (class_proposal
     null, before any Class was saved), as the framework keeps it: the handoff taken at run time carries the Class the
@@ -212,6 +225,51 @@ class PlanFromTriageTests(_Root):
         self.assertEqual(errored["triage"]["accessions"][ACCESSION]["verdict"], "error")
         self.assertIn("[error] T-COVER AN004456", {item["unit_id"]: item for item in errored["exclusions"]}["AN004456"]["detail"])
         self.assertEqual(errored["totals"]["excluded_by_reason"], {curated.TRIAGE_NOT_PASS: 4})
+
+    def test_an_out_of_scope_unit_holds_itself_and_not_its_study(self) -> None:
+        left, *others = UNITS
+        manifest = self.manifest(write_triage(self.root, with_out_of_scope(te.build_good(ACCESSION), left)))
+        self.assertEqual(manifest["triage"]["accessions"][ACCESSION]["verdict"], "hold")
+        self.assertEqual(sorted(unit["unit_key"] for unit in manifest["units"]), others)
+        for unit in manifest["units"]:
+            said = unit["curated_selection"]["validator"]
+            self.assertEqual((said["verdict"], said["scope"], said["accession_verdict"], said["out_of_scope_units"]),
+                             ("pass", curated.BESIDE_OUT_OF_SCOPE, "hold", [left]))
+        self.assertEqual([(item["unit_id"], item["reason"]) for item in manifest["exclusions"]],
+                         [(left, curated.TRIAGE_NOT_PASS)])
+
+    def test_anything_else_that_holds_the_study_still_holds_every_unit(self) -> None:
+        waiting = with_out_of_scope(te.build_good(ACCESSION), UNITS[0])
+        waiting[UNITS[1]].update(status="needs_person", needs_person=[{"code": "other", "question": "Which?"}])
+        broken = with_out_of_scope(te.build_good(ACCESSION), UNITS[0])
+        first = broken[UNITS[1]]["rows"][0]
+        broken[UNITS[1]]["excluded_rows"].append({key: first[key] for key in ("row_index", "sample_id", "raw_file", "member_path")}
+                                                 | {"reason": "other", "belongs_to_unit": None, "detail": "both"})
+        for name, docs, listing, verdict in (("waiting", waiting, True, "hold"), ("broken", broken, True, "error"),
+                                             ("no listing", with_out_of_scope(te.build_good(ACCESSION), UNITS[0]), False, "hold")):
+            with self.subTest(name):
+                manifest = self.manifest(write_triage(self.root / name, docs, listing=listing))
+                self.assertEqual(manifest["triage"]["accessions"][ACCESSION]["verdict"], verdict)
+                self.assertEqual(manifest["units"], [])
+                self.assertEqual(manifest["totals"]["excluded_by_reason"], {curated.TRIAGE_NOT_PASS: 4})
+
+    def test_only_the_status_of_an_out_of_scope_unit_is_set_aside(self) -> None:
+        def said(*findings: tuple, verdict: str = "hold", mine: str = "ready") -> list[str]:
+            report = {"units": {"a": {"status": mine}, "b": {"status": "out_of_scope"}, "c": {"status": "needs_person"}},
+                      "findings": [dict(zip(("level", "check", "unit"), item)) for item in findings]}
+            return curated.out_of_scope_units_beside({"verdict": verdict, "report": report}, "a")
+
+        queue = ("hold", "T-QUEUE", "b")
+        self.assertEqual(said(queue), ["b"])
+        self.assertEqual(said(queue, ("note", "T-FORMAT", "a")), ["b"])
+        self.assertEqual(said(queue, mine="excluded"), ["b"])
+        for other in (("hold", "T-QUEUE", "c"), ("hold", "T-DUP", "b"), ("hold", "T-DUP", "a"), ("hold", "T-LISTING", None),
+                      ("error", "T-COVER", "b")):
+            with self.subTest(other):
+                self.assertEqual(said(queue, other), [])
+        self.assertEqual(said(queue, verdict="error"), [])
+        self.assertEqual(said(queue, mine="out_of_scope"), [])
+        self.assertEqual(curated.out_of_scope_units_beside({"verdict": "error", "report": None}, "a"), [])
 
     def test_a_unit_without_a_triage_file_is_left_out(self) -> None:
         manifest = self.manifest(self.root / "empty-triage")
@@ -1471,6 +1529,35 @@ class EndToEndTests(_Root):
         self.database = self.root / "catalog" / "catalog.sqlite"
         self.database.parent.mkdir()
         build_catalog(self.database)
+
+    def test_the_units_beside_an_out_of_scope_unit_run_and_replay(self) -> None:
+        left, *others = UNITS
+        triage_root = write_triage(self.root, with_out_of_scope(aligned_docs()[0], left))
+        keep_triaged_handoffs(triage_root)
+        catalog = ports.read_only_catalog(self.database)
+        try:
+            manifest = plan.build_manifest(
+                catalog, pool="declared", campaign_id="test-campaign", analysis_purpose="annotation",
+                workspace_root=self.workspace_root, raw_retention_policy="keep",
+                pins={"catalog": {"version": "0.6.1"}, "libraries": [], "interactive": {"version": "0.5.69"}},
+                profile=None, campaign_policy=policy.CampaignPolicy(),
+                class_decision=lambda unit_id: ports.decide_class(catalog, unit_id, "annotation"),
+                catalog_database=str(self.database), triage_dir=triage_root)
+        finally:
+            catalog.close()
+        keys = [unit["unit_key"] for unit in manifest["units"]]
+        self.assertEqual(sorted(keys), others)
+        world = campaign_fakes.World(self.root / "run", keys, manifest=manifest, download_groups={"g": keys})
+        fixture = json.loads((te.fixture_dir(ACCESSION) / "catalog.json").read_text(encoding="utf-8"))
+        world.handoff_rows = {unit["unit_id"]: unit["rows"] for unit in fixture["units"]}
+        world.run()
+        self.assertEqual({unit_row(world, key)["state"] for key in keys}, {"done"})
+        with world.open() as book:
+            curated.export_decision_ledger(world.directory / curated.DECISION_LEDGER, book.events())
+        self.assertEqual(decision_log.verify(world.directory).verdict, "pass")
+        (world.directory / "campaign-manifest.summary.json").write_text(json.dumps({"manifest_digest": world.digest}), encoding="utf-8")
+        report = replay_cli.replay(world.directory, self.root / "replay-workspace", "selection")
+        self.assertEqual(report["result"], replay_cli.EQUAL, json.dumps(report, indent=1))
 
     def test_st002747_from_triage_to_runs_ledger_and_replay(self) -> None:
         triage_root = write_triage(self.root, aligned_docs()[0])

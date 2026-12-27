@@ -253,7 +253,12 @@ def replay_selection(bundle: Path, manifest: dict[str, Any], units: list[dict[st
         if validation.get("released_inputs_problems"):
             row.checks.append({"check": "released_triage_inputs", "result": DIFFERENT, "expected": "release_sha256",
                                "replayed": None, "why": "; ".join(validation["released_inputs_problems"][:5])})
-        row.compare("validator_verdict", (chosen.get("validator") or {}).get("verdict"), validation.get("verdict"))
+        recorded = chosen.get("validator") or {}
+        beside = (curated.out_of_scope_units_beside(validation, str(unit["unit_id"]))
+                  if recorded.get("scope") == curated.BESIDE_OUT_OF_SCOPE else [])
+        if recorded.get("scope") == curated.BESIDE_OUT_OF_SCOPE:
+            row.compare("validator_out_of_scope_units", recorded.get("out_of_scope_units"), beside)
+        row.compare("validator_verdict", recorded.get("verdict"), "pass" if beside else validation.get("verdict"))
         row.compare("validator_sha256", (chosen.get("validator") or {}).get("script_sha256"), validation.get("validator_sha256"))
         triage = json.loads(raw.decode("utf-8"))
         child = None
