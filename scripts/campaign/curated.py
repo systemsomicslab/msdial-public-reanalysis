@@ -990,6 +990,7 @@ def unit_entries(
     polarity-split child in place of the parent's payload: `validation` is the validator's run with the child
     (--polarity-split), judged for this unit alone (polarity_split_verdict), and the selection binds no decision record
     beside the child, so its crc32 and size are null, as Interactive reads a triage without one."""
+    beside: list[str] = []
     payload = Path(split["path"]) if split is not None else payload_path(accession_dir, unit_id)
     if payload is None:
         return [], TRIAGE_MISSING, f"no triage file {accession_dir.name}/{unit_id}.json"
@@ -1005,7 +1006,7 @@ def unit_entries(
         if verdict != "pass":
             return [], TRIAGE_NOT_PASS, (f"validate-triage.py says {verdict} for the {triage.get('unit_technical', {}).get('ion_mode')} "
                                          f"polarity-split child of {unit_id}" + (f": {said}" if said else ""))
-    elif validation.get("verdict") != "pass":
+    elif validation.get("verdict") != "pass" and not (beside := out_of_scope_units_beside(validation, unit_id)):
         said = "; ".join(finding_lines(validation.get("report"))) or str(validation.get("problem") or "")
         return [], TRIAGE_NOT_PASS, f"validate-triage.py says {validation.get('verdict')} for {accession_dir.name}" + (f": {said}" if said else "")
     if triage.get("status") == "excluded":
@@ -1054,11 +1055,15 @@ def unit_entries(
         "catalog_rows_sha256": rows_sha256(rows),
         "catalog_row_count": triage.get("catalog_row_count"),
         "validator": {"script_sha256": validation.get("validator_sha256"),
-                      "verdict": polarity_split_verdict(validation, unit_id)[0] if split is not None else validation.get("verdict"),
+                      "verdict": (polarity_split_verdict(validation, unit_id)[0] if split is not None
+                                  else "pass" if beside else validation.get("verdict")),
                       "report_sha256": validation.get("report_sha256"),
                       # A polarity-split child's verdict is the unit's in the validator's run with the child.
                       **({"scope": "polarity_split_unit", "accession_verdict": validation.get("verdict")}
-                         if split is not None else {})},
+                         if split is not None else {}),
+                      # The study is held by the units it has out of the campaign's scope alone: the verdict is this unit's.
+                      **({"scope": BESIDE_OUT_OF_SCOPE, "accession_verdict": validation.get("verdict"),
+                          "out_of_scope_units": beside} if beside else {})},
         "decided_by": dict(triage.get("decided_by") or {}),
         "phase": triage.get("phase"),
         "standing": "model_inference",
@@ -1193,6 +1198,37 @@ def polarity_split_verdict(validation: Mapping[str, Any], unit_id: str) -> tuple
     if unit.get("status") != "ready":
         return "error", f"the child's status in the report is {unit.get('status')!r}, not ready"
     return "pass", ""
+
+
+# The scope of a selection's validator verdict where the accession is held by its out_of_scope units alone.
+BESIDE_OUT_OF_SCOPE = "unit_beside_out_of_scope"
+
+
+def out_of_scope_units_beside(validation: Mapping[str, Any], unit_id: str) -> list[str]:
+    """The out_of_scope units that alone hold the accession of `unit_id`, or [] where anything else does.
+
+    An out_of_scope unit (MS1 only, SRM, a fixed list of targets, ...) is a decision, not a question: it is never run, and
+    waiting does not change it. It holds itself, and no longer the units of the study that passed every check. An error
+    anywhere, a finding about the accession as a whole or about this unit, a unit that waits for a person or abstained,
+    and any finding about an out_of_scope unit other than its status (T-QUEUE) hold the whole accession as before."""
+    report = validation.get("report")
+    if validation.get("verdict") != "hold" or not isinstance(report, Mapping):
+        return []
+    units = report.get("units") or {}
+    if (units.get(unit_id) or {}).get("status") not in ("ready", "excluded"):
+        return []
+    holding: set[str] = set()
+    for item in report.get("findings") or []:
+        if not isinstance(item, Mapping):
+            return []
+        if item.get("level") == "note":
+            continue
+        unit = item.get("unit")
+        if (item.get("level") != "hold" or item.get("check") != "T-QUEUE" or not unit or unit == unit_id
+                or (units.get(unit) or {}).get("status") != "out_of_scope"):
+            return []
+        holding.add(str(unit))
+    return sorted(holding)
 
 
 def triage_home(selection: Mapping[str, Any]) -> tuple[Path, str | None, str | None]:

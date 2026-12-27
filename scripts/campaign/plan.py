@@ -86,7 +86,9 @@ skill's, scripts/campaign/curated.py). scripts/validate-triage.py judges each ac
 and archive listing the agent read (<accession>\\inputs\\), and the unit is further left out as:
 
 - triage_missing / triage_unreadable: no triage file for it, or one that is not a triage of it;
-- triage_not_pass: the validator holds or errors on its accession (the validator's findings are the detail);
+- triage_not_pass: the validator holds or errors on its accession (the validator's findings are the detail). A unit out
+  of the campaign's scope (status out_of_scope) holds itself alone: where nothing else holds the accession, its other
+  units are planned, and each records the units left aside (curated.out_of_scope_units_beside);
 - triage_member_unresolved: a kept row names no archive member, which Interactive needs to declare the input;
 - triage_record_mismatch: the triage's decision record names another payload, or an archive listing it binds is
   missing or holds other bytes (Interactive would refuse it, curated_selection_record_mismatch);
@@ -3369,7 +3371,8 @@ def curated_selection_text(manifest: Mapping[str, Any]) -> list[str]:
             "triage file keeps. A triage file is a model inference (msdial-unit-triage); scripts/validate-triage.py "
             f"(sha256 {str((triage.get('validator') or {}).get('sha256'))[:12]}) judged every accession's set "
             f"({', '.join(f'{name} {count}' for name, count in sorted(verdicts.items())) or 'none'}), and only a pass is "
-            "planned. Approving this digest makes the selections below accepted decisions; the raw headers are "
+            "planned (a unit out of the campaign's scope holds only itself). Approving this digest makes the selections "
+            "below accepted decisions; the raw headers are "
             "reconciled against them after download, and a disagreement holds the unit for a person.",
         ]
         for unit in manifest.get("units") or []:

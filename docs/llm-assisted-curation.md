@@ -225,7 +225,12 @@ curated.py the same tuple). An excluded unit keeps no file, asks nothing, holds 
 children and carries no blocking flag other than `shared_content` in a `shared_content_unassigned` unit (T-STATUS): a
 unit in doubt is `needs_person` with the question, not excluded. It is not a hold: its accession can pass, and the plan leaves the unit out as
 `triage_unit_excluded`, with the triage's reason as the detail. `out_of_scope` keeps its meaning (polarity switching,
-GC, SRM) and stays a hold.
+GC, SRM) and stays a hold on its own unit. Until 2026-12-28 it also held every other unit of its study, although nothing
+a person could answer would change it. Now the plan runs the units beside it when all of them passed and nothing else holds
+the study (`curated.out_of_scope_units_beside`): an error, a question, an abstention or a finding about the study as a
+whole still holds every unit. The out-of-scope unit stays in the plan's exclusions as `triage_not_pass`, which the person
+reads and approves with the plan, and each planned unit's `validator` block says `scope: unit_beside_out_of_scope`, the
+study's own verdict and which units were left aside.
 
 What stays a question is what the evidence cannot settle and no rule decides: which of two batches or injections of a
 sample belongs to an analysis; which archive file is which Catalog row when nothing ties them (sample codes mapped only
