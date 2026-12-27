@@ -135,10 +135,10 @@ class ValidatorTests(tps._WithCode, unittest.TestCase):
         broken["derived_from"]["decision"] = dict(self.module.POLARITY_SPLIT_DECISION)
         self.assertTrue(any("derived_from" in p for p in self.module.polarity_split_shape_problems(broken)))
 
-    def children(self, triage_root: Path, docs: dict) -> dict[str, Path]:
+    def children(self, triage_root: Path, docs: dict, units: tuple[str, ...] = (POS, NEG)) -> dict[str, Path]:
         folder = triage_root / cs.ACCESSION
         out = {}
-        for unit in (POS, NEG):
+        for unit in units:
             derivations, _ = self.module.polarity_derivations(docs[unit], docs)
             for mode, options in derivations:
                 child = self.module.derive_polarity_split(
@@ -165,6 +165,58 @@ class ValidatorTests(tps._WithCode, unittest.TestCase):
             self.assertEqual(curated.polarity_split_verdict(together, unit), ("pass", ""),
                              curated.finding_lines(together["report"], 10))
         self.assertFalse([item for item in together["report"]["findings"] if item["check"] == "T-UNIQ"])
+
+    def two_pairs(self) -> tuple[Path, dict]:
+        """partner_docs with the HILIC units held the same way: two chromatographies, each registered once per polarity
+        over one set of files. Every exclusion as another unit's names the positive unit of the pair."""
+        docs = partner_docs()
+        hilic_pos, hilic_neg = "AN004454", "AN004455"
+        held = docs[hilic_pos]
+        moved = [{**{key: row[key] for key in ("row_index", "sample_id", "raw_file", "member_path")},
+                  "reason": "polarity_switching", "belongs_to_unit": None, "detail": "Synthetic: switching files.",
+                  "confidence": "high", "rationale": "Synthetic: switching files."} for row in held["rows"]]
+        kept_out = [item for item in held["excluded_rows"] if item.get("belongs_to_unit") != hilic_neg]
+        rest = [{**item, "reason": "other", "belongs_to_unit": None} for item in held["excluded_rows"]
+                if item.get("belongs_to_unit") == hilic_neg]
+        held.update(rows=[], excluded_rows=sorted(moved + kept_out + rest, key=lambda item: item["row_index"]),
+                    status="needs_person", flags=copy.deepcopy(docs[POS]["flags"]),
+                    needs_person=[{**copy.deepcopy(docs[POS]["needs_person"][0]),
+                                   "row_indices": [item["row_index"] for item in moved]}])
+        other = copy.deepcopy(held)
+        for key in ("unit_id", "source_subrecord_id", "catalog_handoff_sha256"):
+            other[key] = docs[hilic_neg][key]
+        other["unit_technical"] = {**copy.deepcopy(docs[hilic_neg]["unit_technical"]), "ion_mode": "negative"}
+        docs[hilic_neg] = other
+        for unit in (POS, NEG):
+            for item in docs[unit]["excluded_rows"]:
+                if item.get("belongs_to_unit") == hilic_neg:
+                    item.update(reason="other", belongs_to_unit=None)
+        triage_root = write_partner_triage(self.root, docs, self.code)
+        folder = triage_root / cs.ACCESSION
+        catalog = json.loads((folder / "inputs" / "catalog.json").read_text(encoding="utf-8"))
+        units = {unit["unit_id"]: unit for unit in catalog["units"]}
+        units[hilic_neg]["rows"] = copy.deepcopy(units[hilic_pos]["rows"])
+        (folder / "inputs" / "catalog.json").write_text(json.dumps(catalog), encoding="utf-8")
+        for unit in docs:
+            decision_records.write_record(folder / f"{unit}.json", self.code,
+                                          inputs=[{"role": "archive_listing", "path": "inputs/archive-members.tsv"}])
+        return triage_root, docs
+
+    def test_the_negative_children_of_two_pairs_keep_the_files_the_positive_units_are_named_for(self) -> None:
+        triage_root, docs = self.two_pairs()
+        folder = triage_root / cs.ACCESSION
+        self.assertEqual({item["belongs_to_unit"] for item in docs[NEG]["excluded_rows"]}, {None, "AN004454"})
+        paths = self.children(triage_root, docs, tuple(docs))
+        for mode, units in (("positive", ("AN004454", POS)), ("negative", ("AN004455", NEG))):
+            validation = curated.run_validator(folder, polarity_split=[paths[f"{unit}-{mode}"] for unit in units])
+            for unit in units:
+                self.assertEqual(curated.polarity_split_verdict(validation, unit), ("pass", ""),
+                                 curated.finding_lines(validation["report"], 10))
+        # Without the other pair's negative child nothing of that polarity keeps the files: the hold stays.
+        alone = curated.run_validator(folder, polarity_split=[paths[f"{NEG}-negative"]])
+        verdict, said = curated.polarity_split_verdict(alone, NEG)
+        self.assertEqual(verdict, "hold")
+        self.assertIn("AN004454 does not keep that file", said)
 
     def test_a_child_claiming_a_partner_its_parent_does_not_have_is_refused(self) -> None:
         docs = partner_docs()
