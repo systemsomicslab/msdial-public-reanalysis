@@ -1125,6 +1125,24 @@ def _kept(unit: str, triage: dict[str, Any], resolver: Resolver) -> list[Kept]:
     return out
 
 
+def _kept_by_partner(triage: dict[str, Any], target: str, triages: dict[str, dict[str, Any]], resolver: Resolver) -> list[Kept]:
+    """What the run of `triage`'s own polarity keeps where an exclusion names `target`, a unit of the other polarity.
+
+    One set of switching files registered twice (the decision of 2026-11-20) has two units, and a decision names one of
+    them. A child that runs at its own polarity is judged beside the children of that polarity, so the files are kept
+    by the child whose partner is `target`, not by `target` itself."""
+    split = triage.get("polarity_split")
+    if not isinstance(split, dict) or "partner_unit_id" not in split:
+        return []
+    out = []
+    for unit, other in triages.items():
+        theirs = other.get("polarity_split")
+        if (isinstance(theirs, dict) and theirs.get("partner_unit_id") == target
+                and theirs.get("ion_mode") == split.get("ion_mode")):
+            out += _kept(unit, other, resolver)
+    return out
+
+
 def same_file(kept: Kept, path: str, resolver: Resolver) -> bool:
     """Does path (a member path or a bare file name) name the file kept is? Unresolved names match by stem."""
     key, resolved = resolver.key(path)
@@ -2680,6 +2698,8 @@ def _check_unit(
                 # Row indexes belong to each unit's own handoff, so the target is checked by file, not by index.
                 path = item.get("member_path") or item["raw_file"]
                 theirs = _kept(target, triages[target], resolver)
+                if not theirs:
+                    theirs = _kept_by_partner(t, target, triages, resolver)
                 same_row = (lambda k: k.is_row and k.item["sample_id"] == item["sample_id"] and k.item["raw_file"] == item["raw_file"]) if is_row else (lambda k: False)
                 if not any(same_row(k) or same_file(k, path, resolver) for k in theirs):
                     report.add("hold", "T-EXCL", unit, f"{what} is said to belong to {target}, but {target} does not keep that file")
