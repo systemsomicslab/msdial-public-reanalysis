@@ -16,6 +16,7 @@ from campaign import ledger as campaign_ledger  # noqa: E402
 TABLES = {"height": "_Height.txt", "alignment": ".mdalign", "qa": ".qa.tsv", "mztab": ".mzTab"}
 OTHER_INPUTS = ("method.txt", "automatic_alignment_rt_correction_summary.tsv", "automatic_alignment_rt_correction_anchors.tsv")
 PEAK_IDS = ".mdpeakid.tsv"
+PATH_LIMIT = 259  # characters, as long as long paths are not switched on in Windows
 CHROMATOGRAMS, PROPERTIES = ".EIC.aef", "_PeakProperties.arf"
 # Why a unit is not repaired. Only the last one is a fault: the unit is finished and wanted, and still nothing is done.
 EXCLUDED, NOT_FINISHED, INVALID, LEFT_ALONE = "excluded", "not_finished", "invalid", "left_alone"
@@ -65,7 +66,9 @@ class Unit:
         self.names = names
         for kind, ending in {**TABLES, "peak_ids": PEAK_IDS}.items():
             self._one(kind, [self.output / name for name in names if name.endswith(ending)], "*" + ending)
-        deep = [Path(folder) / name for folder, _, inside in os.walk(self.output) for name in inside
+        # MS-DIAL can write its files into folders so deep that Windows takes their path only with this prefix.
+        root = _reach(self.output, always=True)
+        deep = [self.output / os.path.relpath(os.path.join(folder, name), root) for folder, _, inside in os.walk(root) for name in inside
                 if name.endswith((CHROMATOGRAMS, PROPERTIES))]
         for kind, ending in {"chromatograms": CHROMATOGRAMS, "properties": PROPERTIES}.items():
             self._one(kind, [path for path in deep if path.name.endswith(ending)], "*" + ending)
@@ -75,7 +78,7 @@ class Unit:
         if "method.txt" not in self.files:
             self.leave("no method.txt")
         for kind, path in self.files.items():
-            self.sizes[kind] = path.stat().st_size
+            self.sizes[kind] = os.stat(_reach(path)).st_size
         reports = [self.output / name for name in REPORT_FILES if name in names]
         if "qa_figures" in names:
             reports += [path for path in (self.output / "qa_figures").iterdir() if path.is_file()]
@@ -93,7 +96,12 @@ class Unit:
 
     def stamps(self) -> dict[str, list[int]]:
         """Size and time of every input, to notice a unit that changes while it is read or after it was repaired."""
-        return {self.below(kind): [path.stat().st_size, path.stat().st_mtime_ns] for kind, path in self.files.items()}
+        found = {self.below(kind): os.stat(_reach(path)) for kind, path in self.files.items()}
+        return {name: [entry.st_size, entry.st_mtime_ns] for name, entry in found.items()}
+
+    def folder_to_read(self) -> Path:
+        """The output folder as the program has to be given it, so that it reaches every file of the unit."""
+        return Path(_reach(self.output, always=any(len(str(path)) > PATH_LIMIT for path in self.files.values())))
 
     def recorded_sha256(self) -> dict[str, str]:
         """The check sums the run recorded of its kept files, for the inputs it names; empty for a unit without such a record."""
@@ -178,6 +186,14 @@ def from_campaigns(campaigns: Path, exclude: Iterable[str] = (), only: Iterable[
             unit.leave("its workspace is outside the workspace root of its campaign")
         units.append(unit.look())
     return sorted(units, key=lambda unit: (unit.repository, unit.accession, unit.unit_key)), unreadable
+
+
+def _reach(path: Path, always: bool = False) -> str:
+    """The path in the form that Windows also takes when it is longer than PATH_LIMIT."""
+    text = str(path)
+    if os.name != "nt" or not (always or len(text) > PATH_LIMIT) or text.startswith("\\\\"):
+        return text
+    return "\\\\?\\" + os.path.abspath(text)
 
 
 def _is_workspace(text: str) -> bool:

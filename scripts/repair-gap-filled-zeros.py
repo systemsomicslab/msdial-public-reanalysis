@@ -63,7 +63,7 @@ PROCESSES = 4  # programs at a time, whatever the options say
 # A unit of which the program cannot decide more than this part of the gap-filled cells does not fit its settings or its
 # files. The largest part in 485 units of the campaigns was 4.7 %. The number keeps a very small unit from being judged by a few cells.
 UNDECIDED_PART, UNDECIDED_CELLS = 0.10, 50
-PATH_LIMIT = 259  # characters, as long as long paths are not switched on in Windows
+PATH_LIMIT = units.PATH_LIMIT
 GB = 1000**3
 # Seconds a unit takes, and seconds per GB of its files, with two threads on a busy computer: see the document.
 SECONDS = {"start": 4.0, "chromatograms": 9.0, "tables": 27.0, "qa_table": 190.0}
@@ -246,7 +246,7 @@ def _repair_into(unit: units.Unit, partial: Path, options: dict[str, Any]) -> di
     before, recorded = unit.stamps(), unit.recorded_sha256()
     code = options["code"]
     version = f"{VERSION}+{code['commit'][:12] or 'unknown'}{'.dirty' if code['dirty'] else ''}"
-    found = engine.run(options["executable"], unit.output, partial, options["threads"], f"{TOOL} {version}")
+    found = engine.run(options["executable"], unit.folder_to_read(), partial, options["threads"], f"{TOOL} {version}")
     tables = {kind: partial / unit.files[kind].name for kind in units.TABLES}
     missing = [path.name for path in [*tables.values(), *(partial / name for name in LISTS)] if not path.is_file()]
     if missing:

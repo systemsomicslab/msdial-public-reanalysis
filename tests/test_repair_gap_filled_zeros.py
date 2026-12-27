@@ -124,6 +124,25 @@ class RuleTests(_Case):
         added = [line for line in lines if line[1].startswith("software[2]")]
         self.assertEqual(len(lines) - len(added), len((self.output / "AlignResult-1.mzTab").read_text(encoding="utf-8").splitlines()))
 
+    def test_files_below_a_very_long_path_are_read(self) -> None:
+        made = fixture.write_unit(self.output, example())
+        self.assertEqual(self.script(self.output, "--confirmed")[0], 0)
+        expected = {name: value for name, (value, _) in snapshot(self.corrected).items() if name != rgf.SUMMARY}
+        shutil.rmtree(self.corrected)
+        long = "\\\\?\\" + str(self.output / "msdial-intermediates")
+        deep = os.path.join(long, *["a folder of the archive with a long name"] * 5)
+        os.makedirs(deep)
+        self.addCleanup(shutil.rmtree, long, ignore_errors=True)
+        for name in os.listdir(os.path.join(long, "data")):
+            os.replace(os.path.join(long, "data", name), os.path.join(deep, name))
+            self.assertGreater(len(os.path.join(deep, name)) - 4, rgf.PATH_LIMIT)
+        code, out, err = self.script(self.output, "--confirmed")
+        self.assertEqual(code, 0, out + err)
+        self.assertEqual({name: value for name, (value, _) in snapshot(self.corrected).items() if name != rgf.SUMMARY}, expected)
+        self.assertTrue(all("?" not in name for name in self.summary()["sha256_inputs"]))
+        self.assertIn("1 done before", self.script(self.output, "--confirmed")[1])
+        self.assertEqual(len(made.names), 4)
+
     def test_a_detected_cell_is_never_touched(self) -> None:
         # A detected cell of height 0 with the same chromatogram that makes a gap-filled cell a wrong 0.
         odd = gap(peak(1.07))

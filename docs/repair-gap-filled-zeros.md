@@ -130,7 +130,8 @@ python -I -X utf8 scripts/repair-gap-filled-zeros.py --campaigns <workspace root
 - `--record` gets one line for every unit of the plan at each confirmed run: repaired, done before, excluded, not finished,
   left alone or failed, with the reason. The last line of a unit counts.
 - A unit whose report cannot be made again fails as a whole; `--no-reports` gives its tables alone.
-- The plan refuses a unit for which a path of more than 259 characters would be needed. The longest one of the campaigns
+- The chromatograms and cells of a unit may lie deeper than 259 characters; the tool reads them there.
+- The plan refuses a unit for which it would have to write a path of more than 259 characters. The longest one of the campaigns
   has 254 (a temporary name of a QA figure). `--place` with a short folder helps; it keeps repository, accession and unit
   as folders.
 - For campaigns the tool must be a clean commit, which every summary names.
