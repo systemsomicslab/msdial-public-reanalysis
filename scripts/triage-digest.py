@@ -44,7 +44,7 @@ from collections import defaultdict
 from pathlib import Path
 from typing import Any, Mapping
 
-DIGEST_VERSION = "1.2.0"
+DIGEST_VERSION = "1.3.0"
 CODE_ROOT = Path(__file__).resolve().parent.parent
 CUT = 600
 
@@ -250,7 +250,10 @@ def build_digest_from_files(files: Mapping[str, bytes]) -> bytes:
         out.append("Every unit has its own row table.")
     out.append("")
 
-    # the listing and resolution
+    # the listing and resolution. A path several archives hold with different contents is one file per archive: from
+    # here on each is written with its archive before its path.
+    repeated = vt.repeated_paths(listed)
+    listed = vt.listing_by_archive(listed, repeated)
     resolver = vt.Resolver(m.path for m in listed)
     twins = vt.content_twins(listed)
     groups: list[list[str]] = []
@@ -399,6 +402,9 @@ def build_digest_from_files(files: Mapping[str, bytes]) -> bytes:
     metadata = [m for m in listed if vt._norm_path(m.path).startswith("__MACOSX/") or vt.basename(m.path).startswith("._")]  # noqa: SLF001
     if metadata:
         out.append(f"Archive metadata (__MACOSX/, ._*): {len(metadata)} member(s), not listed below.")
+    if repeated:
+        out.append(f"{len(repeated)} raw-like path(s) are in several archives, and not all copies agree: each copy is a "
+                   "file of its own, written here as <archive>/<path>. A spec names one by its path and its archive.")
     out.append("")
     if listed:
         out.append("Marks: [row] a row resolves to it; [twin:Tn] byte-identical group; [small:<size>] a raw-like member "

@@ -195,6 +195,21 @@ def _child_of(triage: Mapping[str, Any], child_key: str) -> dict[str, Any] | Non
     return None
 
 
+def _listed_member(listing: Mapping[str, Mapping[str, Any]], member: Any, archive: Any) -> Mapping[str, Any]:
+    """What the listing says of a member: the named archive's own row where several archives hold the path, else the
+    path's (parse_archive_listing). {} for an archive the listing does not have for a path whose archives differ, so
+    that one archive's content is never stated under another's name."""
+    listed = listing.get(_selection_member(member).casefold()) or {}
+    others = listed.get("other_archives") or {}
+    named = str(archive or "").casefold()
+    if not named or named == str(listed.get("archive") or "").casefold():
+        return listed
+    if named in others:
+        return others[named]
+    content = (listed.get("crc32"), listed.get("size"))
+    return listed if all((row.get("crc32"), row.get("size")) == content for row in others.values()) else {}
+
+
 def selection_canonical(
     triage: Mapping[str, Any],
     listing: Mapping[str, Mapping[str, Any]] | None = None,
@@ -228,7 +243,7 @@ def selection_canonical(
         member = _selection_member(item.get("member_path"))
         if allowed is not None and member.casefold() not in allowed:
             continue
-        listed = (listing.get(member.casefold()) or {}) if member else {}
+        listed = _listed_member(listing, member, item.get("archive"))
         crc32, size = listed.get("crc32"), listed.get("size")
         entries.append({
             "unit_id": str(triage["unit_id"]),
@@ -255,8 +270,10 @@ def selection_sha256(
 
 def parse_archive_listing(data: bytes, listing: dict[str, dict[str, Any]] | None = None) -> dict[str, dict[str, Any]]:
     """An archive listing TSV (columns archive, path, size, crc32; others ignored) as selection_canonical reads it:
-    {case-folded member path: {archive, crc32, size}}. The first row of a path wins; `listing` is extended in place when
-    given. Raises ValueError for a size that is not a whole number."""
+    {case-folded member path: {archive, crc32, size}}. The first row of a path wins; the row another archive has for
+    that path is kept beside it, in its other_archives by that archive's case-folded name. `listing` is extended in
+    place when given (a record binding one listing per archive). Raises ValueError for a size that is not a whole
+    number."""
     found: dict[str, dict[str, Any]] = listing if listing is not None else {}
     reader = csv.DictReader(io.StringIO(data.decode("utf-8-sig")), delimiter="\t")
     for record in reader:
@@ -266,11 +283,15 @@ def parse_archive_listing(data: bytes, listing: dict[str, dict[str, Any]] | None
         size = str(record.get("size") or "").strip()
         if size and not size.isdigit():
             raise ValueError(f"The archive listing gives size {size!r} for {member}.")
-        found.setdefault(member.casefold(), {
+        row = {
             "archive": str(record.get("archive") or "").strip() or None,
             "crc32": str(record.get("crc32") or "").strip() or None,
             "size": int(size) if size else None,
-        })
+        }
+        first = found.setdefault(member.casefold(), row)
+        archive = str(row["archive"] or "").casefold()
+        if archive and archive != str(first["archive"] or "").casefold():
+            first.setdefault("other_archives", {}).setdefault(archive, row)
     return found
 
 

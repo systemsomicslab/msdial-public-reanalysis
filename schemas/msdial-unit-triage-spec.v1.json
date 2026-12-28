@@ -63,7 +63,7 @@
    }
   },
   "member_match": {
-   "description": "Predicates on a member path (as the listing spells it; a vendor folder by its folder): glob (fnmatch, case-insensitive), regex, folder prefix, extension, name tokens, an exact list, or a CRC32-and-size twin. Every predicate given must hold; a list is any of its values.",
+   "description": "Predicates on a member path (as the listing spells it; a vendor folder by its folder): glob (fnmatch, case-insensitive), regex, folder prefix, extension, name tokens, an exact list, a CRC32-and-size twin, or the archive (file name) that holds it. Every predicate given must hold; a list is any of its values. Where several archives hold one path with different contents, each copy is a member of its own, and archive tells them apart.",
    "type": "object",
    "additionalProperties": false,
    "minProperties": 1,
@@ -74,7 +74,8 @@
     "ext": {"$ref": "#/$defs/strings"},
     "token": {"$ref": "#/$defs/token"},
     "paths": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
-    "twin": {"type": "boolean"}
+    "twin": {"type": "boolean"},
+    "archive": {"$ref": "#/$defs/strings"}
    }
   },
   "row_match": {
@@ -133,7 +134,7 @@
    }
   },
   "evidence": {
-   "description": "{source, field, value}. A value may hold per-item placeholders, filled by the expander: {attribute:<name>}, {sample_id}, {raw_file}, {member_path}, {folder}, {token:polarity}, {token:chromatography}, {token:acquisition}, {mwtab_samples:<analysis id>}.",
+   "description": "{source, field, value}. A value may hold per-item placeholders, filled by the expander: {attribute:<name>}, {sample_id}, {raw_file}, {member_path}, {folder}, {token:polarity}, {token:chromatography}, {token:acquisition}, {mwtab_samples:<analysis id>}, {archive}.",
    "type": "object",
    "additionalProperties": false,
    "required": ["source", "field", "value"],
@@ -160,10 +161,10 @@
     "applies_to": {"enum": ["rows", "members"]},
     "match": {"description": "row_match for rows, member_match for members.", "type": "object", "minProperties": 1},
     "resolve": {
-     "description": "Rows only: where a row's file is looked up (a folder prefix) and how (exact name then stem, the default, or exact name only).",
+     "description": "Rows only: where a row's file is looked up (a folder prefix, an archive's file name) and how (exact name then stem, the default, or exact name only). A row whose file name several archives hold needs archive, or it is ambiguous.",
      "type": "object",
      "additionalProperties": false,
-     "properties": {"within": {"$ref": "#/$defs/strings"}, "by": {"enum": ["exact_then_stem", "exact"]}}
+     "properties": {"within": {"$ref": "#/$defs/strings"}, "archive": {"$ref": "#/$defs/strings"}, "by": {"enum": ["exact_then_stem", "exact"]}}
     },
     "file": {"description": "Required when the group is kept.", "$ref": "#/$defs/file"},
     "evidence": {
@@ -197,6 +198,7 @@
     },
     "member": {"type": "string", "minLength": 1},
     "member_path": {"description": "Rows only: the listed member the row's file is (name drift).", "type": "string", "minLength": 1},
+    "archive": {"description": "The archive (file name) of member or member_path; required where several archives hold that path with different contents. On a row without member_path, the archive its file is looked up in.", "type": "string", "minLength": 1},
     "group": {"$ref": "#/$defs/id"},
     "file": {"$ref": "#/$defs/file_override"},
     "disposition": {"$ref": "#/$defs/disposition"},

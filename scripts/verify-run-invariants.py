@@ -2884,6 +2884,9 @@ UNSUPPORTED_MZML_ENCODING = "unsupported_mzml_encoding"
 POLARITY_TOKEN_CONTRADICTS_ION_MODE = "polarity_token_contradicts_ion_mode"
 NOT_NAMED_BY_DECLARATION = "not_named_by_the_catalog_declaration"
 STEM_OF_SEVERAL_SAMPLE_ROWS = "stem_of_several_sample_rows"
+# Why an archive lies in a folder of its own (archive_placements entries): another archive of the unit holds a different
+# file at one of its paths (Interactive 0.5.86; _archive_folders).
+SAME_NAME_IN_SEVERAL_ARCHIVES = "same_name_in_several_archives"
 #
 # ONE ENCODING PER SAMPLE (the user's one rule of 2026-10-09, "A: この一つのルールで統一"; Interactive 0.5.36,
 # msdial-interactive-app#69, msdial_app.encoding_rule). It supersedes every earlier case-by-case answer about a
@@ -3954,8 +3957,10 @@ def _unrecorded_encoding_problems(provenance: dict, rows: list[dict], record: _E
     (_encoding_stem, whatever folders they lie in) whose polarities make one sample (_sample_keys: a path stating
     none is one sample's with one stating the unit's own), and those paired to one sample row (_sample_groups: an
     exact name, a prefixed or a leading-identifier pairing, ``paired``), that are not two sample rows'
-    (_two_samples)."""
+    (_two_samples) nor one path of two archives, each declared for its own sample (_samples_of_two_archives)."""
     root = record.root
+    owner, _ = _raw_owner_manifest(provenance)
+    apart = _samples_of_two_archives(owner if isinstance(owner, dict) else provenance)
     together = [{path.casefold() for path in entry.candidates}
                 for entry in (record.choices if choices is None else choices)]
     lease: dict[str, tuple[str, str]] = {}
@@ -3980,7 +3985,8 @@ def _unrecorded_encoding_problems(provenance: dict, rows: list[dict], record: _E
     twice: list[str] = []
     for members in groups.values():
         both = sorted({item for index, first in enumerate(members) for second in members[index + 1:]
-                       if not _two_samples(first, second, names, paired) for item in (first, second)},
+                       if not _two_samples(first, second, names, paired) and not apart(first, second)
+                       for item in (first, second)},
                       key=_encoding_order_key)
         if both:
             twice.append(" and ".join(both))
@@ -3992,7 +3998,7 @@ def _unrecorded_encoding_problems(provenance: dict, rows: list[dict], record: _E
         for other in groups.get(keys[member], []):
             if other.casefold() == member.casefold() \
                     or any(member.casefold() in group and other.casefold() in group for group in together) \
-                    or _two_samples(member, other, names, paired):
+                    or _two_samples(member, other, names, paired) or apart(member, other):
                 continue
             beside.append(f"{member} ({reason or 'no reason recorded'}) beside {other}")
     if beside:
@@ -4109,6 +4115,87 @@ def _left_out_rule_problems(provenance: dict, rows: list[dict], record: _Encodin
             "that does not name it; a stem two sample rows share; clauses 1 to 3): " + "; ".join(found[:5])]
 
 
+def _unit_archive_name(record: dict) -> str:
+    """The archive of an extraction record as this unit's own entry names it (Interactive 0.5.86 writes it beside
+    archive_name where the download store first knew the same bytes under another name)."""
+    return str(record.get("unit_archive_name") or record.get("archive_name") or "")
+
+
+def _archive_folders(manifest: dict) -> tuple[dict[str, str], list[str]]:
+    """({folder under the data root: the archive unpacked into it}, what does not hold), for a unit whose archives hold
+    different files at one path (2026-12-28; Interactive 0.5.86): each archive then lies in a folder of its own, and
+    the unit's archive_placements says which. An entry counts only with the one extraction record that put that archive
+    into that folder, and an archive has one folder. ({}, []) for every other unit."""
+    project = manifest.get("project") if isinstance(manifest.get("project"), dict) else {}
+    metadata = project.get("repository_metadata")
+    block = metadata.get("archive_placements") if isinstance(metadata, dict) else None
+    entries = [entry for entry in (block.get("entries") or [] if isinstance(block, dict) else [])
+               if isinstance(entry, dict) and entry.get("reason") == SAME_NAME_IN_SEVERAL_ARCHIVES]
+    folders: dict[str, str] = {}
+    problems: list[str] = []
+    for entry in entries:
+        folder, archive = str(entry.get("placed_path") or "").casefold(), str(entry.get("archive") or "").casefold()
+        placed = [_unit_archive_name(record).casefold() for record in manifest.get("archive_extractions") or []
+                  if isinstance(record, dict) and str(record.get("placement") or "").casefold() == folder]
+        if (not folder or not archive or entry.get("source_path") or folder in folders or archive in folders.values()
+                or placed != [archive]):
+            problems.append(f"the unit's own folder for an archive does not agree with its extraction record: "
+                            f"{entry.get('placed_path') or '(none)'} for {entry.get('archive') or '(none)'}")
+        else:
+            folders[folder] = archive
+    return folders, problems
+
+
+def _in_archive_folder(manifest: dict) -> "Callable[[str], tuple[str, str] | None]":
+    """What gives (the archive, the path in it) of a path that lies in an archive's own folder (_archive_folders), or
+    of a container a placement map moved out of one for its length; and None for every other path."""
+    folders, _problems = _archive_folders(manifest)
+    mapped = [record for record in manifest.get("archive_extractions") or []
+              if folders and isinstance(record, dict) and record.get("placement_map")]
+
+    def place(relative: str) -> "tuple[str, str] | None":
+        if not folders:
+            return None
+        relative = _slashed(relative)
+        natural = next((path for path in (_archive_placed_member(record, relative, reverse=True) for record in mapped)
+                        if path and path != relative), relative)
+        folder, _, inner = natural.partition("/")
+        archive = folders.get(folder.casefold())
+        return (archive, inner) if archive and inner else None
+
+    return place
+
+
+def _declared_of_archive(declared: "list | None", archive: str, inner: str) -> list[dict]:
+    """The declared inputs that name the file at ``inner`` of ``archive``: its path in that archive's own folder, under
+    the forms Interactive's allow-list compares, on an entry for that archive or for none."""
+    forms = _allowlist_forms(_declared_input_key(inner))
+    return [entry for entry in declared or [] if isinstance(entry, dict)
+            and str(entry.get("archive") or "").casefold() in ("", archive)
+            and _declared_input_key(entry.get("path")) in forms]
+
+
+def _samples_of_two_archives(manifest: dict) -> "Callable[[str, str], bool]":
+    """Whether two files are one path of two archives, each in its archive's own folder and declared from that archive
+    for a sample of its own: two samples' files, never one sample's in two encodings (2026-12-28)."""
+    place = _in_archive_folder(manifest)
+    project = manifest.get("project") if isinstance(manifest.get("project"), dict) else {}
+    declared = _declared_inputs(project)[0]
+
+    def samples(file: "tuple[str, str]") -> set[str]:
+        return {str(entry.get("sample_id") or "").strip() for entry in _declared_of_archive(declared, *file)
+                if entry.get("archive")} - {""}
+
+    def apart(first: str, second: str) -> bool:
+        one, other = place(first), place(second)
+        if one is None or other is None or one[0] == other[0] or one[1].casefold() != other[1].casefold():
+            return False
+        theirs, others = samples(one), samples(other)
+        return bool(theirs and others and theirs.isdisjoint(others))
+
+    return apart
+
+
 def _archive_placement_pairs(record: dict) -> list[tuple[str, str]] | None:
     """A map is a disjoint bijection of container roots, never a longest-match identity rule."""
     entries = record.get("placement_map") or []
@@ -4179,7 +4266,7 @@ def _archive_placement_bound(owner: dict, record: dict, listing: _ArchiveListing
                        for item in owner.get("downloads") or [])):
         return False
     for entry, (_source, target) in zip(record.get("placement_map") or [], pairs):
-        if (entry.get("archive") != record.get("archive_name")
+        if (entry.get("archive") != _unit_archive_name(record)
                 or str(entry.get("member_path") or "").casefold() not in listing.directories
                 or entry.get("reason") != "console_path_limit"):
             return False
@@ -4196,11 +4283,18 @@ def _archive_declaration_problems(manifest: dict) -> list[str]:
     mapped = [record for record in records if isinstance(record, dict) and record.get("placement_map")]
     metadata = (manifest.get("project") or {}).get("repository_metadata") or {}
     omissions = (metadata.get("archive_placements") or {}).get("omitted") or []
+    root = str(manifest.get("input_directory") or "")
+    declared = (manifest.get("project") or {}).get("analysis_inputs") or []
+    folders, problems = _archive_folders(manifest)
+    place = _in_archive_folder(manifest)
+    for relative in [_aif_input_key(str(row.get("path") or ""), root) for row in _lineage_rows(manifest)] if folders else ():
+        archive, inner = place(relative) or ("", "")
+        if archive and not _declared_of_archive(declared, archive, inner) and any(
+                _declared_of_archive(declared, other, inner) for other in folders.values() if other != archive):
+            problems.append(f"the declaration names {inner} of another archive, not of {archive}: {relative}")
     if not mapped and not omissions and not any(isinstance(record, dict) and record.get("omitted_members")
                                               for record in records):
-        return []
-    problems = []
-    root = str(manifest.get("input_directory") or "")
+        return problems
 
     def intersects(left, right):
         left, right = left.replace("\\", "/").strip("/").casefold(), right.replace("\\", "/").strip("/").casefold()
@@ -4220,7 +4314,7 @@ def _archive_declaration_problems(manifest: dict) -> list[str]:
     omitted = []
     for entry in omissions:
         matches = [record for record in records if isinstance(record, dict) and isinstance(entry, dict)
-                   and str(record.get("archive_name") or "").casefold() == str(entry.get("archive") or "").casefold()]
+                   and _unit_archive_name(record).casefold() == str(entry.get("archive") or "").casefold()]
         omitted.append((entry, matches[0] if len(matches) == 1 else None))
     for record in records:
         if isinstance(record, dict):
@@ -4249,22 +4343,21 @@ def _archive_declaration_problems(manifest: dict) -> list[str]:
             if source.casefold() in seen:
                 problems.append("cross-record duplicate archive placement source: " + source)
             seen.add(source.casefold())
-    declared = (manifest.get("project") or {}).get("analysis_inputs") or []
-    root = str(manifest.get("input_directory") or "")
     for row in _lineage_rows(manifest):
         relative = _aif_input_key(str(row.get("path") or ""), root)
+        in_own_folder = place(relative) is not None  # held to its own archive above
         for record in mapped:
             original = _archive_placed_member(record, relative, reverse=True)
             if not original or original == relative:
                 continue
-            archive = str(record.get("archive_name") or "")
+            archive = _unit_archive_name(record)
             source = row.get("source") or {}
             lineage_archives = source.get("archives") or ([source["archive"]] if source.get("archive") else [])
             if not any(item.get("sha256") == record.get("archive_sha256")
                        and _path_key(item.get("download_path")) == _path_key(record.get("download_path"))
                        for item in lineage_archives):
                 problems.append("lineage archive differs from placement archive")
-            for entry in declared:
+            for entry in () if in_own_folder else declared:
                 if not isinstance(entry, dict) or not entry.get("archive"):
                     continue
                 if _declared_input_key(entry.get("path")) in _allowlist_forms(_declared_input_key(original)):
@@ -4312,7 +4405,7 @@ def _listed_inputs(owner: dict, root: str) -> dict[str, bool]:
                    or str(entry.get("source_path") or "").casefold().startswith(relative.casefold() + "/"))
                    for entry in [*(item.get("omitted_members") or []),
                                  *(entry for entry in omissions if isinstance(entry, dict)
-                                   and entry.get("archive") == item.get("archive_name"))]):
+                                   and entry.get("archive") == _unit_archive_name(item))]):
                 continue
             add(_archive_placed_member(item, relative), archived=True)
     for item in owner.get("downloads") or []:
@@ -4331,15 +4424,24 @@ def _listed_inputs(owner: dict, root: str) -> dict[str, bool]:
 def _undeclared(owner: dict, provenance: dict) -> "Callable[[str], bool] | None":
     """Where the unit declares its analysis inputs (the raw owner's declaration, else its own), whether a path under
     the data root is one the declaration does not name, under any of the forms Interactive's allow-list compares
-    (_allowlist_forms): the declaration is the record that keeps such a file out of the run (R2-3). None where the
-    unit declares none."""
+    (_allowlist_forms): the declaration is the record that keeps such a file out of the run (R2-3). In an archive's
+    own folder (_archive_folders) a file is held to what the declaration names of that archive: another archive's file
+    of the same path is another file. None where the unit declares none."""
+    place = _in_archive_folder(owner)
     for manifest in (owner, provenance):
         project = manifest.get("project") if isinstance(manifest, dict) else None
         declared, _contradiction = _declared_inputs(project if isinstance(project, dict) else {})
         if declared:
             names = {_declared_input_key(item.get("path") if isinstance(item, dict) else item) for item in declared}
             names.discard("")
-            return lambda relative: not any(form in names for form in _allowlist_forms(_declared_input_key(relative)))
+
+            def undeclared(relative: str) -> bool:
+                file = place(relative)
+                if file is not None:
+                    return not _declared_of_archive(declared, *file)
+                return not any(form in names for form in _allowlist_forms(_declared_input_key(relative)))
+
+            return undeclared
     return None
 
 
@@ -9900,6 +10002,12 @@ def _declared_sample_of(manifest: dict, row: dict, declared: tuple[dict[str, str
     path = _path_key(row["path"])
     if root and path.startswith(root + os.sep):
         relative = path[len(root) + 1:].replace(os.sep, "/").casefold()
+        place = _in_archive_folder(manifest)(relative)
+        if place is not None:
+            # One path of several archives: the sample is the one declared for the file of this archive.
+            of_archive = {str(entry.get("sample_id") or "").strip() for entry in
+                          _declared_of_archive(_declared_inputs(manifest.get("project") or {})[0], *place)}
+            return next(iter(of_archive)) if len(of_archive) == 1 else ""
         form = next((form for form in _allowlist_forms(relative) if form in by_path), None)
         if form is not None:
             return by_path[form]

@@ -645,8 +645,8 @@ def prepare_inputs(accession: str, staging: Path, final_inputs: Path, catalog: A
             notes.append(f"{name}: the remote listing was refused ({listing.get('reason') or 'unknown'}: "
                          f"{str(listing.get('message') or '')[:200]}); the validator holds")
             continue
-        stem = re.sub(r"(?i)\.zip$", "", name)
-        target = staging / f"{stem}.members.tsv"
+        stem = re.sub(r"(?i)\.zip$", "", _listing_name(name))
+        target = _listing_target(staging, f"{stem}.members.tsv", url.encode("utf-8"))
         released, extra = release_safe_text(_listing_tsv(name, listing["members"]))
         if released is None:
             notes.append(f"{name}: the listing holds an absolute path that could not be made portable; it is not offered "
@@ -700,8 +700,25 @@ def _int_or_none(value: Any) -> int | None:
 
 
 def _archive_name(url: str) -> str:
-    name = unquote(urlsplit(url).path.rsplit("/", 1)[-1]) or "archive.zip"
-    return re.sub(r"[^A-Za-z0-9._-]", "_", name)
+    """An archive's file name as Interactive reads it from the URL (repository_reanalysis._url_basename): a triage names
+    a member's archive by it, so it is the name itself (2026-12-28; before, every character but letters, digits and
+    "._-" was written as "_"). A name that decodes to no safe file name stays as it was served."""
+    served = urlsplit(url).path.rsplit("/", 1)[-1]
+    decoded = unquote(served)
+    safe = (decoded not in ("", ".", "..") and decoded == decoded.rstrip(" .")
+            and not any(character in '/\\<>:"|?*' or ord(character) < 32 for character in decoded))
+    return (decoded if safe else served) or "archive.zip"
+
+
+def _listing_name(archive: str) -> str:
+    """The archive's name as the name of its listing's file is made from it: letters, digits and "._-" only."""
+    return re.sub(r"[^A-Za-z0-9._-]", "_", archive)
+
+
+def _listing_target(folder: Path, name: str, what_of: bytes) -> Path:
+    """The path of a listing in `folder`, never that of another: two archives may give one file name."""
+    target = folder / name
+    return target if not target.exists() else folder / f"{Path(name).stem}-{sha256_bytes(what_of)[:12]}.tsv"
 
 
 def _listing_tsv(archive: str, members: list[dict[str, Any]]) -> bytes:
@@ -756,10 +773,7 @@ def offer_store_listings(inputs: Path, bound: list[Offered], lister: Callable,
         data, extra = release_safe_text(_store_listing_tsv(members))
         if data is None:
             raise WrapperError("the store listing could not be made portable; nothing is offered")
-        target = inputs / name
-        if target.exists():
-            token = sha256_bytes(json.dumps(objects, sort_keys=True).encode("utf-8"))[:12]
-            target = inputs / f"{Path(name).stem}-{token}.tsv"
+        target = _listing_target(inputs, name, json.dumps(objects, sort_keys=True).encode("utf-8"))
         if target.exists():
             raise WrapperError("a supplementary store listing already exists; bound evidence is never overwritten")
         target.write_bytes(data)
@@ -769,10 +783,14 @@ def offer_store_listings(inputs: Path, bound: list[Offered], lister: Callable,
             retrieval.update(url=objects[0]["url"], object_sha256=objects[0]["sha256"])
         additions.append(Offered(f"inputs/{target.name}", "listing", None, {**extra, "retrieval": retrieval}))
 
+    real_names = {_archive_name(url) for url in urls}
     for url, repository in sorted(urls.items()):
         name = _archive_name(url)
-        supplement_nested = name.casefold() in unopened
-        if (url in existing_urls or name in archives) and not supplement_nested:
+        # A listing bound before 2026-12-28 has the name with "_" for other characters: read as this archive's unless
+        # another archive of the accession has that name itself.
+        bound_as = {name} | ({_listing_name(name)} - real_names)
+        supplement_nested = bool({known.casefold() for known in bound_as} & unopened)
+        if (url in existing_urls or bound_as & archives) and not supplement_nested:
             continue
         try:
             result = lister(repository, accession, url)
@@ -793,7 +811,7 @@ def offer_store_listings(inputs: Path, bound: list[Offered], lister: Callable,
         if supplement_nested and not any(int(row.get("depth") or 0) > 1 for row in members):
             continue
         if any(int(row.get("depth") or 0) > 0 for row in members):
-            offer(f"{name}.members.tsv", members, [receipt])
+            offer(f"{_listing_name(name)}.members.tsv", members, [receipt])
         else:
             loose.extend(members)
             receipts.append(receipt)

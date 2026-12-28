@@ -895,7 +895,10 @@ empty string is the whole unit, an unknown key raises `ValueError`, and a string
   triage and never from a download. That listing is every `inputs[]` item with `role: archive_listing`,
   parsed by `parse_archive_listing` (a TSV with columns `archive`, `path`, `size` and `crc32`, others ignored;
   keyed on the case folded member path; the first row of a path wins; a size that is not a whole number
-  refuses) and merged in record order. Without such a listing, or without a match, both are `null`. A reader
+  refuses) and merged in record order. Where several archives hold one path, each archive's own row is kept
+  beside the first (`other_archives`), and an item that names one of them gets that row; where their contents
+  differ, an item that names another archive gets none, never another archive's content. Without such a
+  listing, or without a match, both are `null`. A reader
   holding a listing whose sha256 differs from the record's refuses. The plan and Interactive therefore build
   the same listing from the same record, and Interactive refuses a unit whose approved `selection_sha256`
   differs from its own (`curated_selection_selection_mismatch`).
@@ -933,12 +936,29 @@ def parse_archive_listing(data, listing=None):
         size = str(record.get("size") or "").strip()
         if size and not size.isdigit():
             raise ValueError(f"The archive listing gives size {size!r} for {member}.")
-        found.setdefault(member.casefold(), {
+        row = {
             "archive": str(record.get("archive") or "").strip() or None,
             "crc32": str(record.get("crc32") or "").strip() or None,
             "size": int(size) if size else None,
-        })
+        }
+        first = found.setdefault(member.casefold(), row)
+        archive = str(row["archive"] or "").casefold()
+        if archive and archive != str(first["archive"] or "").casefold():
+            first.setdefault("other_archives", {}).setdefault(archive, row)
     return found
+
+
+def _listed_member(listing, member, archive):
+    """The named archive's own row where several archives hold the path, else the path's."""
+    listed = listing.get(member.casefold()) or {}
+    others = listed.get("other_archives") or {}
+    named = str(archive or "").casefold()
+    if not named or named == str(listed.get("archive") or "").casefold():
+        return listed
+    if named in others:
+        return others[named]
+    content = (listed.get("crc32"), listed.get("size"))
+    return listed if all((row.get("crc32"), row.get("size")) == content for row in others.values()) else {}
 
 
 def _child(triage, child_key):
@@ -969,7 +989,7 @@ def selection_canonical(triage, listing=None, child=None):
         member = _member(item.get("member_path"))
         if allowed is not None and member.casefold() not in allowed:
             continue
-        listed = (listing.get(member.casefold()) or {}) if member else {}
+        listed = _listed_member(listing, member, item.get("archive"))
         crc32, size = listed.get("crc32"), listed.get("size")
         entries.append({
             "unit_id": str(triage["unit_id"]),
@@ -1560,6 +1580,26 @@ An existing remote outer listing remains bound unchanged. The wrapper may add a 
 inner archives once, and T-RECORD compares shared paths, sizes and CRC32 values. A closed archive containing only
 `.metdb` files still supplies no supported raw input. This changes neither Interactive extraction nor its
 conservative listed/nested path-length limits, and does not settle acquisition or a person's open questions.
+
+One path in several archives (2026-12-28; expander 1.7.0, digest 1.3.0, Interactive 0.5.86). A study may deposit one
+archive per arm with the same file names in each. Until then the tools read the first archive listed for a path: the
+other files could not be named, and nothing said that they were missing. Where the archives' copies of a path differ,
+each copy is now a file of its own, named by its archive and its path:
+- the spec says which one with `archive`, in a member match, in a group's `resolve` (where a row's file is looked up)
+  or on an exception; a row or an exception that could mean two copies is refused (`X-AMBIGUOUS`), and an archive the
+  listing does not have is `X-UNKNOWN-REF`;
+- the payload gives each kept, added and excluded item's `archive`; the validator's one-disposition, copy, cross-unit
+  and polarity checks compare the pair, and its findings and the digest write `<archive>/<path>`;
+- an item without its archive, two archives of one file name, and a loose file beside an archive's copy are refused:
+  no triage can say which file is meant. So is what still names a member by path alone (a child, a person's
+  acquisition decision, a shared-content or header-questionable flag) for such a path;
+- a payload that names no archive but the first is read by path, as before, with the same verdict: `T-MEMBER` adds a
+  note that other archives hold files of those names. A revision of such a study names every unit, since the expander
+  now writes the archives (`X-SCOPE`).
+A path whose copies all agree in size and CRC32 stays one file, and every payload and `selection_sha256` of a listing
+without a repeated path is what it was. Interactive unpacks each archive of such a unit into a folder of its own and
+records it in `archive_placements` (`same_name_in_several_archives`); the gate's INP-1 then holds a file to what the
+declaration names of the archive whose folder it lies in.
 
 Future work:
 - direct answers to `triage_header_disagreement` taken by a runner request (accept the header, accept the

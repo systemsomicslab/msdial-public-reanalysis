@@ -289,7 +289,11 @@ in a campaign into an unattributed input (its lineage row the conversion, named
 after the mzXML, listed in `unattributed_members.converted`), and records what
 it leaves out of the unit in `unattributed_members.left_out` (an
 opposite-polarity name, a shared archive's member, a member no declaration
-names). INP-1 FAILs, blocking the run, where a member `left_out` names reaches
+names). Where archives of a unit hold different files at one path, Interactive
+0.5.86 unpacks each into a folder of its own (`archive_placements`,
+`same_name_in_several_archives`): INP-1 then compares a file with what the
+declaration names of that archive only, and FAILs where the copy of another
+archive than the declared one runs. INP-1 FAILs, blocking the run, where a member `left_out` names reaches
 the run or a converted unattributed input is not the conversion of the mzXML it
 names; PAIR-1 FAILs, on record only, where `converted` or `left_out` falls
 short. Which one of a sample's encodings runs is the user's one rule of
