@@ -124,6 +124,34 @@ class StoreListingTests(base.WrapperCase):
             for name, original in originals.items():
                 self.assertEqual((folder / name).read_bytes(), original, name)
 
+    def test_an_archive_keeps_its_real_file_name_and_no_listing_replaces_another(self):
+        # 2026-12-28: a triage names a member's archive by the name Interactive reads from the URL.
+        for served, name in (("cells%20(pos).zip", "cells (pos).zip"), ("a+b.zip", "a+b.zip"), ("", "archive.zip"),
+                             ("plain_1.zip", "plain_1.zip"), ("a%2Fb.zip", "a%2Fb.zip"), ("a%3F.zip", "a%3F.zip")):
+            self.assertEqual(rta._archive_name(f"https://example.org/x/{served}?v=1"), name)
+        folder = self.tmp / "listings"
+        folder.mkdir()
+        first = rta._listing_target(folder, "a_b.members.tsv", b"one")
+        first.write_bytes(b"one")
+        second = rta._listing_target(folder, "a_b.members.tsv", b"two")
+        self.assertEqual((first.name, second.parent, second.exists()), ("a_b.members.tsv", folder, False))
+        self.assertRegex(second.name, r"^a_b\.members-[0-9a-f]{12}\.tsv$")
+
+    def test_a_listing_bound_under_the_older_archive_name_is_that_archives(self):
+        folder = self.tmp / "bound"
+        (folder / "AN000001").mkdir(parents=True)
+        url, other = "https://example.org/cells%20pos.zip", "https://example.org/cells_pos.zip"
+        (folder / "cells_pos.members.tsv").write_bytes(rta._listing_tsv("cells_pos.zip", [
+            {"path": "S1.mzML", "size": 1, "crc32": "1"}]))
+        bound = [rta.Offered("inputs/cells_pos.members.tsv", "listing", None, {"retrieval": {}})]
+        lister = mock.Mock(return_value={"ok": False, "reason": "not_ready"})
+        for urls, asked in (([url], []), ([url, other], [url])):
+            (folder / "AN000001" / "handoff.json").write_text(json.dumps({
+                "repository": "metabolomics_workbench", "files": [{"download_url": each} for each in urls]}), encoding="utf-8")
+            lister.reset_mock()
+            rta.offer_store_listings(folder, bound, lister, "ST000001")
+            self.assertEqual([call.args[2] for call in lister.call_args_list], asked)
+
     def test_not_ready_store_offers_nothing(self):
         self.configure_store()
         self.ports.store_lister = lambda *_args: {"ok": False, "reason": "not_ready"}

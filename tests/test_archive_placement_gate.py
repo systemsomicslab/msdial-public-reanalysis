@@ -204,5 +204,133 @@ class ArchivePlacementGateTests(unittest.TestCase):
                 self.assertEqual(verifier.FAIL, unit.sum1().status)
 
 
+class OneNameInSeveralArchivesTests(unittest.TestCase):
+    """Interactive 0.5.86: archives that hold different files at one path lie each in a folder of its own."""
+
+    def unit(self, root, *, running=(("cells.zip", "C1"), ("medium.zip", "M1")), declared=None, left_out=(),
+             names=("cells.zip", "medium.zip"), member="S1.mzML"):
+        unit = LineageUnit(root)
+        folders = {name: f"a{number}" for number, name in enumerate(names, start=1)}
+        downloads = {}
+        for name, folder in folders.items():
+            downloads[name] = unit.archive(name, {f"{folder}/{member}": name.encode()}, listed={member: name.encode()})
+            unit.manifest["archive_extractions"][-1].update(placement=folder, destination=str(unit.data / folder))
+        for name, sample in running:
+            unit.extracted_input(f"{folders[name]}/{member}", downloads[name])["sample_id"] = sample
+        project = unit.manifest["project"]
+        project["analysis_inputs"] = [{"path": member, "kind": "file", "archive": name, "sample_id": sample}
+                                      for name, sample in (running if declared is None else declared)]
+        project["sample_metadata"] = [{"sample_id": sample, "raw_file": f"{sample}.raw"}
+                                      for _name, sample in (running if declared is None else declared)]
+        project["repository_metadata"] = {"archive_placements": {"entries": [
+            {"archive": name, "member_path": "", "source_path": "", "placed_path": folder,
+             "reason": "same_name_in_several_archives"} for name, folder in folders.items()], "omitted": []}}
+        if left_out:
+            unit.manifest["unattributed_members"] = {"left_out": [
+                {"path": path, "member_name": path.rsplit("/", 1)[-1], "reason": "not_named_by_the_catalog_declaration"}
+                for path in left_out], "left_out_count": len(left_out)}
+        return unit
+
+    def inp1(self, unit):
+        rows = [{"file_path": row["path"], "file_name": f"F{number}", "sample_id": row["sample_id"], "Class": "A"}
+                for number, row in enumerate(unit.manifest["input_lineage"]["rows"], start=1)]
+        report = verifier.Report(unit.root)
+        verifier.check_analysis_inputs_are_the_inputs(report, unit.manifest, "", rows, "")
+        return report.checks[0]
+
+    def test_each_archives_file_runs_as_its_own_sample(self):
+        with tempfile.TemporaryDirectory() as root:
+            unit = self.unit(root)
+            self.assertEqual((verifier.PASS, "archive_verified"), (self.inp1(unit).status, unit.sum1().evidence["basis"]),
+                             self.inp1(unit).detail)
+
+    def test_one_sample_in_both_archives_is_still_one_sample_twice(self):
+        for declared in ((("cells.zip", "C1"), ("medium.zip", "C1")), (("cells.zip", "C1"), ("medium.zip", ""))):
+            with self.subTest(declared=declared), tempfile.TemporaryDirectory() as root:
+                check = self.inp1(self.unit(root, declared=declared))
+                self.assertEqual(verifier.FAIL, check.status)
+                self.assertIn("a1/S1.mzML and a2/S1.mzML", check.detail)
+
+    def test_the_other_archives_file_stays_out_by_the_declaration(self):
+        with tempfile.TemporaryDirectory() as root:
+            check = self.inp1(self.unit(root, running=(("medium.zip", "M1"),), left_out=("a1/S1.mzML",)))
+            self.assertEqual(verifier.PASS, check.status, check.detail)
+        # Declared of both and only one runs: the reason does not remove the other, as before.
+        with tempfile.TemporaryDirectory() as root:
+            check = self.inp1(self.unit(root, running=(("medium.zip", "M1"),), left_out=("a1/S1.mzML",),
+                                        declared=(("cells.zip", "M1"), ("medium.zip", "M1"))))
+            self.assertEqual(verifier.FAIL, check.status)
+
+    def test_the_wrong_archives_copy_is_refused(self):
+        with tempfile.TemporaryDirectory() as root:
+            check = self.inp1(self.unit(root, running=(("cells.zip", "M1"),), declared=(("medium.zip", "M1"),)))
+            self.assertEqual(verifier.FAIL, check.status)
+            self.assertIn("names S1.mzML of another archive, not of cells.zip", check.detail)
+
+    def test_a_folder_the_extraction_record_does_not_confirm_is_refused(self):
+        def swapped(unit):
+            first, second = unit.manifest["archive_extractions"]
+            first["placement"], second["placement"] = second["placement"], first["placement"]
+
+        def one_name(unit):
+            for entry in unit.manifest["project"]["repository_metadata"]["archive_placements"]["entries"]:
+                entry["archive"] = "cells.zip"
+
+        def no_record(unit):
+            unit.manifest["archive_extractions"].pop()
+
+        for change in (swapped, one_name, no_record):
+            with self.subTest(change=change.__name__), tempfile.TemporaryDirectory() as root:
+                unit = self.unit(root)
+                change(unit)
+                check = self.inp1(unit)
+                self.assertEqual(verifier.FAIL, check.status)
+                self.assertIn("does not agree with its extraction record", check.detail)
+
+    def test_a_container_moved_out_of_its_archives_folder_is_still_that_archives(self):
+        # A path too long for the Console is placed outside the folder; the placement map leads back to it.
+        for declared, status in (("cells.zip", verifier.PASS), ("medium.zip", verifier.FAIL)):
+            with self.subTest(declared=declared), tempfile.TemporaryDirectory() as root:
+                unit = LineageUnit(root)
+                member, entries = "deep/S1.d", []
+                for number, name in enumerate(("cells.zip", "medium.zip"), start=1):
+                    download = unit.archive(name, {f"x{number}_1/S1.d/data": name.encode()},
+                                            listed={member + "/data": name.encode()})
+                    unit.manifest["archive_extractions"][-1].update(
+                        placement=f"a{number}", destination=str(unit.data / f"a{number}"), download_path=download["path"],
+                        placement_map=[{"archive": name, "member_path": member, "source_path": f"a{number}/{member}",
+                                        "placed_path": f"x{number}_1/S1.d", "reason": "console_path_limit"}])
+                    entries.append({"archive": name, "member_path": "", "source_path": "", "placed_path": f"a{number}",
+                                    "reason": "same_name_in_several_archives"})
+                    if number == 1:
+                        unit.container_input("x1_1/S1.d", download)["sample_id"] = "C1"
+                project = unit.manifest["project"]
+                project["analysis_inputs"] = [{"path": member, "kind": "vendor_folder", "archive": declared, "sample_id": "C1"}]
+                project["repository_metadata"] = {"archive_placements": {"entries": entries, "omitted": []}}
+                unit.manifest["unattributed_members"] = {"left_out": [{"path": "x2_1/S1.d", "member_name": "S1.d", "reason":
+                    "not_named_by_the_catalog_declaration"}], "left_out_count": 1}
+                self.assertEqual(status, self.inp1(unit).status, self.inp1(unit).detail)
+
+    def test_the_units_own_name_of_an_archive_is_read(self):
+        with tempfile.TemporaryDirectory() as root:
+            unit = self.unit(root)
+            unit.manifest["archive_extractions"][1].update(archive_name="first_seen_as.zip", unit_archive_name="medium.zip")
+            self.assertEqual(verifier.PASS, self.inp1(unit).status, self.inp1(unit).detail)
+
+    def test_a_row_without_its_sample_is_read_by_its_archive(self):
+        with tempfile.TemporaryDirectory() as root:
+            unit = self.unit(root)
+            for row in unit.manifest["input_lineage"]["rows"]:
+                row["sample_id"] = ""
+            self.assertEqual({"C1", "M1"}, set(verifier._input_samples(unit.manifest).values()))
+
+    def test_an_ordinary_unit_has_no_such_folder(self):
+        with tempfile.TemporaryDirectory() as root:
+            unit = self.unit(root)
+            unit.manifest["project"]["repository_metadata"]["archive_placements"]["entries"] = []
+            self.assertEqual(({}, []), verifier._archive_folders(unit.manifest))
+            self.assertIn("in more than one file", self.inp1(unit).detail)
+
+
 if __name__ == "__main__":
     unittest.main()

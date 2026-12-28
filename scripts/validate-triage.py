@@ -40,6 +40,14 @@ A kept row may name its file by member_path or only by raw_file. Both resolve to
 without one the member paths the triage files name, by exact name, then stem), so the same file is the
 same file in every check, and its name tokens and format are read from the member it resolves to.
 
+ONE PATH IN SEVERAL ARCHIVES (2026-12-28; Interactive 0.5.86). A study may deposit an archive per arm with the same file
+names in each. A path that several archives of the listing hold with different contents is several files, so an item
+names the file by its `archive` and its member_path, and every check compares that pair (view_by_archive). An item that
+names such a path without one of its archives is refused (T-MEMBER), and so is what names members by path alone and
+could mean two kept files (a child, a shared_with, a person's acquisition decision). Payloads written before knew the
+first archive listed for a path only. They are read by path as they were, so that no verdict changes, and a T-MEMBER
+note says what they leave unsaid.
+
 THE DECISION RECORD (section 2.3). Beside each payload the wrapper writes <name>.record.json. This script recomputes,
 refusing any mismatch (T-RECORD): decision_id and payload.sha256 from the payload's bytes; the sha256 and bytes of
 every inputs[] item, read relative to the record; skill.sha256 from SKILL.md at repo_commit (git show in this
@@ -118,7 +126,7 @@ import subprocess
 import sys
 import tempfile
 from collections import defaultdict
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
@@ -349,8 +357,24 @@ def _unit_polarity(payload: Mapping[str, Any]) -> str | None:
 
 
 def _split_members(payload: Mapping[str, Any]) -> frozenset[str]:
-    return frozenset(str(item.get("member_path")) for item in [*polarity_split_rows(payload), *polarity_split_members(payload)]
-                     if item.get("member_path"))
+    return frozenset(_split_archives(payload))
+
+
+def _split_archives(payload: Mapping[str, Any]) -> dict[str, set[str]]:
+    """{member path: the archives named with it} of what a payload left out for polarity switching. A row names its
+    archive only where several hold the path (view_by_archive), so an empty set says nothing about the archive."""
+    out: dict[str, set[str]] = defaultdict(set)
+    for item in [*polarity_split_rows(payload), *polarity_split_members(payload)]:
+        if item.get("member_path"):
+            out[str(item["member_path"])] |= {archive_key(item.get("archive"))} - {""}
+    return dict(out)
+
+
+def _same_split_members(one: Mapping[str, Any], other: Mapping[str, Any]) -> bool:
+    """Whether two payloads left out the same files for polarity switching: the same paths, and no path from other
+    archives where both say from which."""
+    mine, theirs = _split_archives(one), _split_archives(other)
+    return set(mine) == set(theirs) and all(not mine[p] or not theirs[p] or mine[p] == theirs[p] for p in mine)
 
 
 def polarity_partner(payload: Mapping[str, Any], accession: Mapping[str, Any] | None) -> tuple[str | None, str]:
@@ -362,7 +386,7 @@ def polarity_partner(payload: Mapping[str, Any], accession: Mapping[str, Any] | 
         return None, ""
     same = sorted(str(unit) for unit, other in (accession or {}).items()
                   if unit != payload.get("unit_id") and isinstance(other, Mapping) and other.get("polarity_split") is None
-                  and _split_members(other) == members)
+                  and _same_split_members(other, payload))
     theirs = POLARITY_SPLIT_MODES[1 - POLARITY_SPLIT_MODES.index(mine)]
     opposite = [unit for unit in same if _unit_polarity(accession[unit]) == theirs]  # type: ignore[index]
     if len(opposite) != len(same):
@@ -451,7 +475,8 @@ def derive_polarity_split(
     indices = {item["row_index"] for item in taken}
     kept = []
     for item in taken:
-        row = {key: item[key] for key in ("row_index", "sample_id", "raw_file", "member_path")}
+        row = {key: item[key] for key in ("row_index", "sample_id", "raw_file", "member_path", "archive")
+               if key != "archive" or key in item}
         row.update({
             "ion_mode": "switching",
             "chromatography": technical["chromatography"],
@@ -481,12 +506,16 @@ def derive_polarity_split(
         added.append(member)
     if added:
         out["added_members"] = sorted([*out.get("added_members", []), *added], key=lambda item: item["member_path"])
-    described = {item["member_path"] for item in added}
+
+    def ident(item: Mapping[str, Any]) -> tuple[Any, str]:
+        return item.get("member_path"), archive_key(item.get("archive"))
+
+    described = {ident(item) for item in added}
     for item in out.get("excluded_members", []):
-        if item.get("reason") == POLARITY_SPLIT_REASON and item.get("member_path") not in described:
+        if item.get("reason") == POLARITY_SPLIT_REASON and ident(item) not in described:
             item["polarity_derivation"] = "not_derived_missing_file_fields"
     out["excluded_members"] = [item for item in out.get("excluded_members", [])
-                               if not (item.get("reason") == POLARITY_SPLIT_REASON and item.get("member_path") in described)]
+                               if not (item.get("reason") == POLARITY_SPLIT_REASON and ident(item) in described)]
     out["status"] = "ready"
     out["needs_person"] = []
     technical["ion_mode"] = ion_mode
@@ -844,6 +873,148 @@ def nested_listing_problems(listed: Iterable[ListedMember]) -> list[str]:
             if parent is None or parent.depth != member.depth - 1:
                 problems.append(f"nested member {member.path} has no matching parent container at depth {member.depth - 1}")
     return problems
+
+
+def archive_key(archive: Any) -> str:
+    return str(archive or "").strip().casefold()
+
+
+def archive_path(archive: Any, path: str) -> str:
+    """How a file is written where its path alone does not name it: its archive before its path, like a folder."""
+    return f"{str(archive or '').strip() or '(no archive)'}/{_norm_path(path)}"
+
+
+def _archived_contents(listed: Iterable[ListedMember]) -> dict[str, dict[str, set[tuple[str, str, int]]]]:
+    """{member key: {archive key: what it holds there}} of the raw-like members, both in the listing's order; what an
+    archive holds of a file is its CRC32 and size, of a vendor folder those of each part."""
+    out: dict[str, dict[str, set[tuple[str, str, int]]]] = {}
+    for m in listed:
+        if m.disposition == "expanded_archive" or not is_raw_like(m.path):
+            continue
+        key = member_key(m.path)
+        inner = _norm_path(m.path)[len(key):].casefold()
+        out.setdefault(key, {}).setdefault(archive_key(m.archive), set()).add((inner, m.crc32, m.size))
+    return out
+
+
+def differing_paths(listed: Iterable[ListedMember]) -> dict[str, list[str]]:
+    """{member key: the archives that hold it (archive keys, as listed)} of the raw-like paths several archives of the
+    listing hold with different contents: such a path is one file per archive. Copies that all agree are one file; a
+    copy whose CRC32 the listing does not give agrees with none."""
+    return {key: list(held) for key, held in _archived_contents(listed).items() if len(held) > 1 and (
+        len({frozenset(parts) for parts in held.values()}) > 1 or any(not crc for parts in held.values() for _, crc, _ in parts))}
+
+
+def repeated_paths(listed: Iterable[ListedMember]) -> dict[str, list[str]]:
+    """{member key: the archives that hold it} of every raw-like path more than one archive holds, where at least one
+    of them differs (differing_paths), else {}. Interactive then unpacks each archive to its own folder, so a path
+    whose copies agree is named by its archive as well."""
+    listed = list(listed)
+    if not differing_paths(listed):
+        return {}
+    return {key: list(held) for key, held in _archived_contents(listed).items() if len(held) > 1}
+
+
+def listing_by_archive(listed: Iterable[ListedMember], repeated: Mapping[str, Any]) -> list[ListedMember]:
+    """The listing with each repeated path written as archive_path."""
+    return [replace(m, path=archive_path(m.archive, m.path))
+            if m.disposition != "expanded_archive" and member_key(m.path) in repeated else m for m in listed]
+
+
+def unnameable_copies(listed: Iterable[ListedMember], repeated: Mapping[str, list[str]]) -> list[str]:
+    """What an item's archive and path cannot tell apart, one sentence each: a file outside any archive beside an
+    archive's copy of its path, and two archives of one name that hold different files at one path."""
+    listed = list(listed)
+    problems = [f"{key} is a file outside any archive, and an archive holds another file of that path"
+                for key, archives in repeated.items() if "" in archives]
+    seen: dict[tuple[str, str], tuple[str, int]] = {}
+    twice: set[tuple[str, str]] = set()
+    for m in listed:
+        if is_raw_like(m.path) and m.disposition != "expanded_archive":
+            place = (str(m.archive or ""), _norm_path(m.path).casefold())
+            if seen.setdefault((place[0].casefold(), place[1]), (m.crc32, m.size)) != (m.crc32, m.size):
+                twice.add(place)
+    return problems + [f"{path} is two different files of archives that are both named {archive or '(no archive)'}"
+                       for archive, path in sorted(twice)]
+
+
+def _items(triage: Mapping[str, Any]) -> list[dict[str, Any]]:
+    return [item for name in ("rows", "added_members", "excluded_rows", "excluded_members")
+            for item in triage.get(name) or []]
+
+
+@dataclass
+class ArchiveView:
+    """The payloads and the listing with each repeated path written as archive_path, for the checks to compare."""
+
+    triages: dict[str, dict[str, Any]]
+    listed: list[ListedMember]
+    keys: frozenset[str] = frozenset()  # the listed members (member keys) whose archive is part of their name
+    problems: list[tuple[str, str, str]] = field(default_factory=list)  # (unit, check, message), errors
+    note: str = ""  # what payloads that name one archive only for a path leave unsaid
+
+
+def view_by_archive(triages: dict[str, dict[str, Any]], listed: list[ListedMember], *, always: bool = False) -> ArchiveView:
+    """The payloads and the listing as the checks compare them (ONE PATH IN SEVERAL ARCHIVES above).
+
+    Payloads that name, of every path several archives hold, no archive or the one listed first are what the expander
+    before 1.7.0 wrote: they are read by path, as they were. Once an item names another archive (or with `always`, for
+    the expander's own payloads), every item has to say which copy it is."""
+    repeated = repeated_paths(listed)
+    if not repeated:
+        return ArchiveView(triages, listed)
+    if not always and not any(archive_key(item.get("archive")) not in ("", repeated[member_key(item["member_path"])][0])
+                              for t in triages.values() for item in _items(t)
+                              if item.get("member_path") and member_key(item["member_path"]) in repeated):
+        return ArchiveView(triages, listed, note=(
+            f"{len(differing_paths(listed))} path(s) of the listing are held by several archives with different contents "
+            "(for each a file of its own), and the payloads name no archive but the first listed; the other archives' "
+            "files are neither kept nor excluded by name"))
+    view = ArchiveView({unit: copy.deepcopy(t) for unit, t in triages.items()}, listing_by_archive(listed, repeated))
+    view.keys = frozenset(member_key(m.path) for m, before in zip(view.listed, listed) if m is not before)
+    names = {archive_key(m.archive): str(m.archive or "").strip() for m in listed}
+    module = person_acquisition_module()
+    for unit, t in view.triages.items():
+        kept: dict[str, list[str]] = defaultdict(list)
+        named: dict[str, list[str]] = defaultdict(list)
+        keepers = {id(item) for name in ("rows", "added_members") for item in t.get(name) or []}
+        for item in _items(t):
+            key = member_key(item["member_path"]) if item.get("member_path") else ""
+            if key not in repeated:
+                continue
+            archive = archive_key(item.get("archive"))
+            if not archive or archive not in repeated[key]:
+                view.problems.append((unit, "T-MEMBER", f"{item['member_path']} is in {len(repeated[key])} archives of the "
+                                      f"listing ({', '.join(names[a] or '(no archive)' for a in repeated[key][:6])}), not "
+                                      f"all the same file, and an item names {item.get('archive') or 'no archive'} for it; "
+                                      "name the archive that holds the file meant"))
+                continue
+            item["member_path"] = archive_path(names[archive], item["member_path"])
+            named[key].append(item["member_path"])
+            if id(item) in keepers:
+                kept[key].append(item["member_path"])
+
+        def copies(paths: Iterable[str], known: Mapping[str, list[str]]) -> list[str]:
+            return list(dict.fromkeys(p for path in paths for p in known.get(member_key(path)) or [path]))
+
+        for child in t.get("children") or []:
+            for path in child["member_paths"]:
+                if len(set(kept.get(member_key(path), []))) > 1:
+                    view.problems.append((unit, "T-CHILD", f"child {child['child_key']} names {path} by path alone, and "
+                                          f"the unit keeps it from {len(set(kept[member_key(path)]))} archives; a child "
+                                          "cannot say which"))
+            child["member_paths"] = copies(child["member_paths"], kept)
+        for share in t.get("shared_with") or []:
+            share["member_paths"] = copies(share["member_paths"], kept)
+        for entry in [*(t.get("flags") or []), *(t.get("needs_person") or [])]:
+            if entry.get("member_paths"):
+                entry["member_paths"] = copies(entry["member_paths"], named)
+        decided = {member_key(str(asked.get("member_path") or path)) for entry in [t, *(t.get("needs_person") or [])]
+                   for path, asked in (entry.get(module.DECISIONS_FIELD) or {}).items() if isinstance(asked, Mapping)}
+        for path in sorted(decided & set(kept)):
+            view.problems.append((unit, "T-ACQUISITION", f"a person's acquisition decision names {path} by path alone, "
+                                  "and several archives hold that path; Interactive refuses such a decision"))
+    return view
 
 
 @dataclass
@@ -2476,6 +2647,13 @@ def validate(
         for item in [*payload.get("rows", []), *payload.get("added_members", [])]:
             if _norm_path(str(item.get("member_path") or "")).casefold() in expanded:
                 report.add("error", "T-FORMAT", unit, "an expanded archive container is not an analysis input")
+    as_written = triages  # what a person's answer and the decision record bind
+    view = view_by_archive(triages, listed)
+    triages, listed = view.triages, view.listed
+    for unit, check, problem in view.problems:
+        report.add("error", check, unit, problem)
+    if view.note:
+        report.add("note", "T-MEMBER", None, view.note)
     by_key: dict[str, ListedMember] = {}
     for m in listed:
         by_key.setdefault(member_key(m.path), m)
@@ -2486,22 +2664,22 @@ def validate(
         catalog = {u: cu for u, cu in catalog.items() if u in triages or (cu.accession is not None and cu.accession == report.accession)}
 
     for unit, triage in triages.items():
-        person = person_acquisition_module()
+        person, written = person_acquisition_module(), as_written[unit]
         preview = payload_only and person.DECISIONS_FIELD in triage and not (triage_dir / REVIEW_LOG).is_file()
         try:
-            person.validate_questions(triage)
+            person.validate_questions(written)
             if preview:
-                person.validate_decision_shape(triage)
+                person.validate_decision_shape(written)
                 report.add("hold", "T-ACQUISITION", unit,
                            "Structural preview only: person acquisition evidence awaits post-commit validation; not runnable")
             elif person.DECISIONS_FIELD in triage:
-                person.resolve_triage_request(triage, report.payloads[unit]["decision_id"], triage_dir)
+                person.resolve_triage_request(written, report.payloads[unit]["decision_id"], triage_dir)
         except (ValueError, OSError, KeyError, StopIteration) as error:
             report.add("error", "T-ACQUISITION", unit, f"Person acquisition evidence does not bind: {error}")
         _check_unit(report, unit, triage, triages, catalog, by_key if listed else None, resolver, answered[unit],
                     person_acquisition_preview=preview)
 
-    _check_cross_unit(report, triages, listed, resolver, answered)
+    _check_cross_unit(report, triages, listed, resolver, answered, view.keys)
     if given is not None and provenance.bound_listings:
         for digest, path in sorted(given.items(), key=lambda item: item[1].name):
             if digest not in provenance.bound_listings:
@@ -3133,7 +3311,7 @@ def _folder_key(key: str) -> str:
 
 
 def _check_cross_unit(report: Report, triages: dict[str, dict[str, Any]], listed: list[ListedMember], resolver: Resolver,
-                      answered: dict[str, set[str]] | None = None) -> None:
+                      answered: dict[str, set[str]] | None = None, by_archive: frozenset[str] = frozenset()) -> None:
     answered = answered or {}
     owners: dict[str, list[Kept]] = defaultdict(list)
     for unit, t in triages.items():
@@ -3318,7 +3496,8 @@ def _check_cross_unit(report: Report, triages: dict[str, dict[str, Any]], listed
                        "person looks before they are dropped")
 
     # Raw-looking members that no unit kept or excluded. A row without a member path accounts for the
-    # member of the same name, or of the same stem when the row's raw_file carries no extension.
+    # member of the same name, or of the same stem when the row's raw_file carries no extension; never for a member
+    # whose name is its archive's too (by_archive), since the row says no archive.
     accounted: set[str] = set(owners)
     for t in triages.values():
         accounted |= {member_key(e["member_path"]) for e in t.get("excluded_members", [])}
@@ -3331,7 +3510,8 @@ def _check_cross_unit(report: Report, triages: dict[str, dict[str, Any]], listed
     for m in listed:
         if not is_raw_like(m.path):
             continue
-        if member_key(m.path) in accounted or "name:" + basename(m.path).casefold() in accounted or "stem:" + stem(m.path).casefold() in accounted:
+        if member_key(m.path) in accounted or member_key(m.path) not in by_archive and (
+                "name:" + basename(m.path).casefold() in accounted or "stem:" + stem(m.path).casefold() in accounted):
             continue
         loose.append(m.path)
     loose = sorted(set(member_key(p) for p in loose))

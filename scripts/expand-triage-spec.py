@@ -19,7 +19,7 @@ It is pure: no I/O beyond its arguments, no network, no clock, no randomness. Fi
   X-SCHEMA            the spec breaks schemas/msdial-unit-triage-spec.v1.json, or a rule the schema cannot state
                       (an exclusion given on a unit that is not excluded, or none on one that is)
   X-UNITS             the spec's units are not the units of the inputs
-  X-UNKNOWN-REF       a group, unit, child or exception target that does not exist
+  X-UNKNOWN-REF       a group, unit, child, archive or exception target that does not exist
   X-EXCEPTION         an exception that is not one item: a row exception that targets by index without naming exactly
                       one unit (indices are per unit), or one that covers more than one row of a unit's table
   X-UNCOVERED-ROW     a Catalog row of a unit that no row group and no exception covers
@@ -28,16 +28,24 @@ It is pure: no I/O beyond its arguments, no network, no clock, no randomness. Fi
   X-OVERLAP-MEMBER    such a member that two member groups cover
   X-EMPTY-GROUP       a group, a flag's or question's groups, or a child that holds nothing
   X-UNRESOLVED        a kept row whose file resolves to no listed member (within the group's resolve.within)
-  X-AMBIGUOUS         a kept row whose file resolves to more than one listed member
+  X-AMBIGUOUS         a kept row whose file resolves to more than one listed member; an exception that names a path
+                      several archives hold without the archive; a listed file no archive and path can name
   X-PLACEHOLDER       an evidence placeholder with no value for an item
   X-HETERO            a kept group (or exception) whose items carry differing name tokens, extensions or top folders,
                       with no "heterogeneous" reason; for acquisition a name without a token differs from one with
   X-DUP-NOKEPT        a shared_content flag whose byte-identical groups (of the items it names, else of the unit's own
                       kept and held items) have no member any unit keeps or holds for a person (excluded needs_person);
                       copies only among members excluded for good are duplicate_copies_excluded
-  X-CHILD             a kept item of a unit with children that is in no child, or a child key the unit lacks
+  X-CHILD             a kept item of a unit with children that is in no child, a child key the unit lacks, or a path a
+                      unit with children keeps from several archives (a child names its members by path alone)
   X-SCOPE             a revision whose expansion changes a unit the revision does not name
   X-PAYLOAD-SCHEMA    an expanded payload that breaks schemas/msdial-unit-triage.v2.json (an expander bug)
+
+ONE PATH IN SEVERAL ARCHIVES (1.7.0, 2026-12-28). Where archives of the listing hold different files at one path, every
+copy is a member of its own, named by its archive and its path; before, only the archive listed first was read. A rule
+says which copy with `archive`: in a member match, in a group's resolve, or on an exception. The payload then gives each
+item's archive, an excluded row's included, and an archive's name is read for tokens as a folder's is. A listing
+without such a path expands to the payloads it gave before.
 """
 
 from __future__ import annotations
@@ -53,7 +61,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-EXPANDER_VERSION = "1.6.0"
+EXPANDER_VERSION = "1.7.0"
 SPEC_SCHEMA_ID = "msdial-unit-triage-spec.v1"
 PAYLOAD_SCHEMA_ID = "msdial-unit-triage.v2"
 SKILL_NAME = "msdial-unit-triage"
@@ -209,33 +217,70 @@ def _read_listing_bytes(data: bytes) -> list[Any]:
 # ------------------------------------------------------------------------------------------------ the listing
 
 class Listing:
-    """The raw-like members by key (vendor folders collapsed, case folded), as the validator keys them."""
+    """The raw-like members by key (vendor folders collapsed, case folded), as the validator keys them: a path several
+    archives hold with different contents is one member per archive, its archive before its path in the key."""
 
     def __init__(self, listed: list[Any]):
-        self.resolver = vt.Resolver(m.path for m in listed if m.disposition != "expanded_archive")
+        repeated = vt.repeated_paths(listed)
+        self.problems = vt.unnameable_copies(listed, repeated)
+        placed = vt.listing_by_archive(listed, repeated)
+        self.resolver = vt.Resolver(m.path for m in placed if m.disposition != "expanded_archive")
         self.keys = sorted(self.resolver.members)
         self.archive: dict[str, str | None] = {}
-        for m in listed:
+        self.archives = {vt.archive_key(m.archive) for m in listed} - {""}
+        self.holders: dict[str, set[str]] = {}  # key -> the archives that hold it (several where their copies agree)
+        self.copies: dict[str, dict[str, str]] = {}  # a repeated path's member key -> {archive key: the copy's key}
+        self._plain: dict[str, str] = {}  # a copy's key -> its path without its archive
+        for m, before in zip(placed, listed):
             if m.disposition == "expanded_archive":
                 continue
             key = vt.member_key(m.path)
             if key in self.resolver.members:
                 self.archive.setdefault(key, m.archive)
-        self.twins = vt.content_twins(listed)
-        self._scoped: dict[tuple[tuple[str, ...], str], Any] = {}
+                self.holders.setdefault(key, set()).add(vt.archive_key(m.archive))
+                if m is not before:
+                    self._plain.setdefault(key, self.resolver.original[key][len(m.path) - len(before.path):])
+                    self.copies.setdefault(vt.member_key(before.path), {})[vt.archive_key(m.archive)] = key
+        self.twins = vt.content_twins(placed)
+        self._scoped: dict[tuple[tuple[str, ...], tuple[str, ...]], Any] = {}
 
     def path(self, key: str) -> str:
+        """The member's path as the listing spells it, which is what a payload and a match read."""
+        return self._plain.get(key) or self.resolver.original.get(key, key)
+
+    def shown(self, key: str) -> str:
+        """The member as a finding names it and its tokens are read: with its archive where the path alone is several."""
         return self.resolver.original.get(key, key)
 
-    def scoped(self, within: tuple[str, ...]) -> Any:
-        """A resolver over the members under the folder prefixes `within` (all members when empty)."""
-        if not within:
+    def by_archive(self, key: str | None) -> bool:
+        return key in self._plain
+
+    def named(self, path: str, archive: str | None) -> tuple[str | None, str]:
+        """(the member an exception names by path and archive, ""), or (None, why there is no single one)."""
+        key = vt.member_key(path)
+        if key in self.copies:
+            found = self.copies[key].get(vt.archive_key(archive))
+            if found is not None:
+                return found, ""
+            held = ", ".join(str(self.archive[k]) for k in self.copies[key].values())
+            return None, (f"which {len(self.copies[key])} archives hold with different contents ({held}); name one of them "
+                          "in archive")
+        if key not in self.resolver.members:
+            return None, "which is not a raw-like member of the listing"
+        if archive and vt.archive_key(archive) not in self.holders[key]:
+            return None, f"which archive {archive} does not hold"
+        return key, ""
+
+    def scoped(self, within: tuple[str, ...], archives: tuple[str, ...] = ()) -> Any:
+        """A resolver over the members under the folder prefixes `within` and in `archives` (all members when empty)."""
+        if not within and not archives:
             return self.resolver
-        index = (within, "")
+        index = (within, archives)
         if index not in self._scoped:
-            prefixes = tuple(_folder(w) for w in within)
-            self._scoped[index] = vt.Resolver(self.path(k) for k in self.keys
-                                              if self.path(k).casefold().startswith(prefixes))
+            prefixes, held = tuple(_folder(w) for w in within), {vt.archive_key(a) for a in archives}
+            self._scoped[index] = vt.Resolver(self.shown(k) for k in self.keys
+                                              if (not prefixes or self.path(k).casefold().startswith(prefixes))
+                                              and (not held or held & self.holders[k]))
         return self._scoped[index]
 
 
@@ -324,9 +369,11 @@ def member_matches(spec: Mapping[str, Any], key: str, listing: Listing) -> bool:
         wanted = {("." + e.casefold().lstrip(".")) for e in _strings(spec["ext"])}
         if _ext(key) not in wanted:
             return False
-    if "token" in spec and not token_matches(spec["token"], path):
+    if "archive" in spec and not listing.holders[key] & {vt.archive_key(a) for a in _strings(spec["archive"])}:
         return False
-    if "paths" in spec and key not in {vt.member_key(p) for p in spec["paths"]}:
+    if "token" in spec and not token_matches(spec["token"], listing.shown(key)):
+        return False
+    if "paths" in spec and vt.member_key(path) not in {vt.member_key(p) for p in spec["paths"]}:
         return False
     if "twin" in spec and bool(key in listing.twins) != bool(spec["twin"]):
         return False
@@ -388,7 +435,7 @@ def row_matches(spec: Mapping[str, Any], view: RowView, listing: Listing, inputs
     if "resolved_member" in spec and not any(member_matches(spec["resolved_member"], k, listing) for k in view.candidates):
         return False
     if "token" in spec:
-        path = listing.path(view.candidates[0]) if len(view.candidates) == 1 else view.raw_file
+        path = listing.shown(view.candidates[0]) if len(view.candidates) == 1 else view.raw_file
         if not token_matches(spec["token"], path):
             return False
     return True
@@ -399,8 +446,10 @@ def row_matches(spec: Mapping[str, Any], view: RowView, listing: Listing, inputs
 _PLACEHOLDER = re.compile(r"\{([a-z_]+)(?::([^{}]+))?\}")
 
 
-def fill(value: Any, item: Mapping[str, Any], view: RowView | None, inputs: ExpansionInputs) -> tuple[Any, list[str]]:
-    """The evidence value with its placeholders filled for one item, and the placeholders that had no value."""
+def fill(value: Any, item: Mapping[str, Any], view: RowView | None, inputs: ExpansionInputs,
+         shown: str | None = None) -> tuple[Any, list[str]]:
+    """The evidence value with its placeholders filled for one item, and the placeholders that had no value. `shown` is
+    the member as its tokens are read (Listing.shown)."""
     if not isinstance(value, str) or "{" not in value:
         return value, []
     missing: list[str] = []
@@ -417,10 +466,12 @@ def fill(value: Any, item: Mapping[str, Any], view: RowView | None, inputs: Expa
             got = view.raw_file or None
         elif name == "member_path":
             got = member
+        elif name == "archive":
+            got = item.get("archive")
         elif name == "folder" and member:
             got = vt._norm_path(member).rsplit("/", 1)[0] if "/" in vt._norm_path(member) else None  # noqa: SLF001
         elif name == "token" and arg in ("polarity", "chromatography", "acquisition"):
-            source = member or (view.raw_file if view is not None else None)
+            source = shown or member or (view.raw_file if view is not None else None)
             if source:
                 token = tokens(source)[arg]
                 got = "+".join(token) if isinstance(token, tuple) else token
@@ -429,7 +480,7 @@ def fill(value: Any, item: Mapping[str, Any], view: RowView | None, inputs: Expa
             got = arg if view.sample_id in inputs.mwtab_samples.get(arg, set()) else None
         else:
             return match.group(0) if name not in ("attribute", "sample_id", "raw_file", "member_path", "folder",
-                                                  "token", "mwtab_samples") else _missing(match.group(0))
+                                                  "token", "mwtab_samples", "archive") else _missing(match.group(0))
         if got is None or got == "":
             return _missing(match.group(0))
         return str(got)
@@ -492,6 +543,7 @@ class Rule:
     within: tuple[str, ...] = ()
     exact_only: bool = False
     heterogeneous: str | None = None
+    archives: tuple[str, ...] = ()  # the archives a row's file is looked up in, or that of an exception's member
     member_path: str | None = None  # an exception's named member
     is_exception: bool = False
     group_id: str | None = None
@@ -544,9 +596,12 @@ class Expander:
             if g["applies_to"] == "members" and g["disposition"].get("exclude") == "not_in_archive":
                 self.find("X-SCHEMA", f"group {g['id']}: a member is in the archive; not_in_archive is a row's reason")
             resolve = g.get("resolve") or {}
+            self._check_archives([*_strings(resolve.get("archive")), *_strings(g["match"].get("archive")),
+                                  *_strings((g["match"].get("resolved_member") or {}).get("archive"))], f"group {g['id']}")
             groups[g["id"]] = Rule(g["id"], g["applies_to"], dict(g["disposition"]), g.get("file"), list(g.get("evidence") or []),
                                    g["confidence"], g["rationale"], tuple(_strings(resolve.get("within"))),
-                                   resolve.get("by") == "exact", g.get("heterogeneous"))
+                                   resolve.get("by") == "exact", g.get("heterogeneous"),
+                                   tuple(_strings(resolve.get("archive"))))
             raw_groups[g["id"]] = g
         exceptions: dict[str, Rule] = {}
         for e in self.spec.get("exceptions") or []:
@@ -580,10 +635,17 @@ class Expander:
                 self.find("X-SCHEMA", f"exception {e['id']}: a member is in the archive; not_in_archive is a row's reason")
             if "member_path" in e and applies != "rows":
                 self.find("X-SCHEMA", f"exception {e['id']}: member_path is for a row exception")
+            self._check_archives(_strings(e.get("archive")), f"exception {e['id']}")
             exceptions[e["id"]] = Rule(e["id"], applies, disposition, file or None, evidence, e["confidence"], e["rationale"],
                                        base.within if base else (), base.exact_only if base else False, None,
+                                       tuple(_strings(e.get("archive"))) or (base.archives if base else ()),
                                        e.get("member_path"), True, base.id if base else None)
         return groups, raw_groups, exceptions
+
+    def _check_archives(self, names: list[str], where: str) -> None:
+        for name in names:
+            if vt.archive_key(name) not in self.listing.archives:
+                self.find("X-UNKNOWN-REF", f"{where} names archive {name}, which the listing does not have")
 
     def _check_regexes(self, match: Mapping[str, Any], where: str) -> None:
         def walk(value: Any) -> None:
@@ -632,6 +694,8 @@ class Expander:
             return {}
         for problem in vt.nested_listing_problems(self.inputs.listed):
             self.find("X-SCHEMA", problem)
+        for problem in self.listing.problems[:FINDINGS_SHOWN]:
+            self.find("X-AMBIGUOUS", f"{problem}; a triage cannot say which file it means, so a person looks at the deposit")
         if self.findings:
             return {}
         accession = {str(u.handoff.get("accession") or "") for u in self.inputs.units.values()} - {""}
@@ -714,17 +778,21 @@ class Expander:
                 view = item.view
                 assert view is not None
                 if item.rule.member_path:
-                    key = vt.member_key(item.rule.member_path)
-                    if key not in self.listing.resolver.members:
-                        self.find("X-UNRESOLVED", f"exception {item.rule.id} names {item.rule.member_path}, which is not a "
-                                  "raw-like member of the listing", unit)
+                    # An archive on the exception itself says which copy; its group's is where the group looks files up.
+                    own = item.rule.archives[0] if len(item.rule.archives) == 1 else None
+                    key, why = self.listing.named(item.rule.member_path, own)
+                    if key is None:
+                        self.find("X-AMBIGUOUS" if vt.member_key(item.rule.member_path) in self.listing.copies
+                                  else "X-UNRESOLVED", f"exception {item.rule.id} names {item.rule.member_path}, {why}", unit)
                         continue
                     item.key = key
                 else:
-                    kind, found = resolution(self.listing.scoped(item.rule.within), view.raw_file, item.rule.exact_only)
+                    kind, found = resolution(self.listing.scoped(item.rule.within, item.rule.archives), view.raw_file,
+                                             item.rule.exact_only)
                     item.key = found[0] if len(found) == 1 else None
                     if self._kept_in(item.rule, unit) and not no_listing and item.key is None:
-                        where = f" within {', '.join(item.rule.within)}" if item.rule.within else ""
+                        places = [*item.rule.within, *item.rule.archives]
+                        where = f" within {', '.join(places)}" if places else ""
                         (ambiguous if found else unresolved).setdefault(unit, []).append(
                             f"{view.index} ({view.raw_file}{where}" + (f": {len(found)} members" if found else "") + ")")
                 if item.key:
@@ -734,17 +802,24 @@ class Expander:
                       + (" ..." if len(shown) > 10 else "") + "; name the member with an exception or exclude the row", unit)
         for unit, shown in ambiguous.items():
             self.find("X-AMBIGUOUS", f"{len(shown)} kept row(s) resolve to more than one member: {', '.join(shown[:10])}"
-                      + (" ..." if len(shown) > 10 else "") + "; narrow the group's resolve.within or name the member", unit)
+                      + (" ..." if len(shown) > 10 else "") + "; narrow the group's resolve.within, give its "
+                      "resolve.archive where several archives hold the path, or name the member", unit)
 
         # Members no row resolves to: one member rule each.
         members: list[Item] = []
-        member_exceptions = {vt.member_key(e["member"]): exceptions[e["id"]] for e in self.spec.get("exceptions") or []
-                             if "member" in e and e["id"] in exceptions}
+        member_exceptions: dict[str, Rule] = {}
+        for e in self.spec.get("exceptions") or []:
+            if "member" not in e or e["id"] not in exceptions:
+                continue
+            named, why = self.listing.named(e["member"], e.get("archive"))
+            if named is None:
+                self.find("X-AMBIGUOUS" if vt.member_key(e["member"]) in self.listing.copies else "X-UNKNOWN-REF",
+                          f"exception {e['id']} names member {vt.member_key(e['member'])}, {why}")
+            else:
+                member_exceptions[named] = exceptions[e["id"]]
         for key, rule in member_exceptions.items():
-            if key not in self.listing.resolver.members:
-                self.find("X-UNKNOWN-REF", f"exception {rule.id} names member {key}, which is not a raw-like member of the listing")
-            elif key in referenced:
-                self.find("X-UNKNOWN-REF", f"exception {rule.id} names member {self.listing.path(key)}, which a row resolves to; "
+            if key in referenced:
+                self.find("X-UNKNOWN-REF", f"exception {rule.id} names member {self.listing.shown(key)}, which a row resolves to; "
                           "a row exception covers it")
         loose, crowded = [], []
         for key in self.listing.keys:
@@ -756,10 +831,10 @@ class Expander:
                 matched = [g for g in groups.values() if g.applies_to == "members"
                            and member_matches(raw_groups[g.id]["match"], key, self.listing)]
                 if not matched:
-                    loose.append(self.listing.path(key))
+                    loose.append(self.listing.shown(key))
                     continue
                 if len(matched) > 1:
-                    crowded.append(f"{self.listing.path(key)} ({', '.join(g.id for g in matched)})")
+                    crowded.append(f"{self.listing.shown(key)} ({', '.join(g.id for g in matched)})")
                     continue
                 rule = matched[0]
             hits[rule.id] += 1
@@ -852,14 +927,14 @@ class Expander:
             for item in items:
                 if not _keepers(item.rule.disposition):
                     continue
-                path = self.listing.path(item.key) if item.key else (item.view.raw_file if item.view else "")
+                path = self.listing.shown(item.key) if item.key else (item.view.raw_file if item.view else "")
                 paths.setdefault(item.rule.id, [])
                 if path not in paths[item.rule.id]:
                     paths[item.rule.id].append(path)
         for item in members:
             if not _keepers(item.rule.disposition):
                 continue
-            paths.setdefault(item.rule.id, []).append(self.listing.path(item.key or ""))
+            paths.setdefault(item.rule.id, []).append(self.listing.shown(item.key or ""))
         for rid, found in paths.items():
             rule = self.groups.get(rid) or self.exceptions[rid]
             if rule.heterogeneous:
@@ -890,6 +965,7 @@ class Expander:
     def _dup_nokept(self, payloads: dict[str, dict[str, Any]]) -> None:
         # validate-triage.py's T-DUP test, on the expanded payloads: each flag is judged on the files it is about (its
         # groups, else the unit's shared_content questions' groups, else the unit's own kept and held files).
+        payloads = vt.view_by_archive(payloads, self.inputs.listed, always=True).triages
         for unit, has_twins in vt.shared_content_without_keepers(payloads, self.listing.twins, self.listing.resolver):
             self.find("X-DUP-NOKEPT", "shared_content is flagged, but no unit keeps or holds for a person (excluded "
                       "needs_person) a file of the byte-identical groups the flag is about"
@@ -910,8 +986,11 @@ class Expander:
     # -- one unit's payload ----------------------------------------------------------------------------------------
     def _evidence(self, rule: Rule, item: dict[str, Any], view: RowView | None, unit: str) -> list[dict[str, Any]]:
         out = []
+        shown = None
+        if item.get("member_path") and vt.member_key(item["member_path"]) in self.listing.copies:
+            shown = vt.archive_path(item.get("archive"), item["member_path"])
         for e in rule.evidence:
-            value, missing = fill(e["value"], item, view, self.inputs)
+            value, missing = fill(e["value"], item, view, self.inputs, shown)
             if missing:
                 label = item.get("member_path") or item.get("raw_file")
                 self.find("X-PLACEHOLDER", f"{rule.id}: {', '.join(missing)} has no value for {label}", unit)
@@ -965,7 +1044,9 @@ class Expander:
             else:
                 reason, owner, detail, confidence, rationale = self._exclusion(item.rule, unit, True)
                 excluded_rows.append({"row_index": view.index, "sample_id": view.sample_id, "raw_file": view.raw_file,
-                                      "member_path": member, "reason": reason, "belongs_to_unit": owner, "detail": detail,
+                                      "member_path": member,
+                                      **({"archive": self.listing.archive[item.key]} if self.listing.by_archive(item.key) else {}),
+                                      "reason": reason, "belongs_to_unit": owner, "detail": detail,
                                       "confidence": confidence, "rationale": rationale, "rule_id": item.rule.id})
         for item in sorted(members, key=lambda i: (i.key or "", self.listing.path(i.key or ""))):
             path = self.listing.path(item.key or "")
@@ -986,7 +1067,8 @@ class Expander:
                             "confidence": confidence, "rationale": rationale, "rule_id": item.rule.id}
                 if reason == "polarity_switching" and item.rule.file:
                     fields = dict(item.rule.file)
-                    fields["evidence"] = self._evidence(item.rule, {"member_path": path, **fields}, None, unit)
+                    fields["evidence"] = self._evidence(item.rule, {"member_path": path, "archive": excluded["archive"],
+                                                                    **fields}, None, unit)
                     excluded["file"] = fields
                 excluded_members.append(excluded)
 
@@ -1020,6 +1102,15 @@ class Expander:
                 self.find("X-CHILD", f"{rule.id} puts {path} in child {key}, which unit {unit} does not declare", unit)
                 continue
             child_paths[key].append(path)
+        if declared:
+            held: dict[str, set[str]] = {}
+            for kept in [*kept_rows, *added]:
+                if kept.get("member_path"):
+                    held.setdefault(kept["member_path"], set()).add(vt.archive_key(kept["archive"]))
+            several = sorted(path for path, archives in held.items() if len(archives) > 1)
+            if several:
+                self.find("X-CHILD", f"the unit has children and keeps {len(several)} path(s) from several archives "
+                          f"({', '.join(several[:6])}); a child names its members by path alone and cannot say which", unit)
         for key, child in declared.items():
             if not child_paths[key]:
                 self.find("X-CHILD", f"child {key} holds no kept file", unit)

@@ -217,11 +217,29 @@ class SelectionCanonicalForm(unittest.TestCase):
         second = b"archive\tpath\tsize\tcrc32\nB.zip\tx/S01.mzML\t7\t3\nB.zip\ty/S02.mzML\t8\t4\n"
         merged = ref["parse_archive_listing"](first)
         ref["parse_archive_listing"](second, merged)
-        self.assertEqual(merged, {"x/s01.mzml": {"archive": "A.zip", "crc32": "1", "size": 5},
+        # From 2026-12-28 the row another archive has for the path is kept beside it.
+        self.assertEqual(merged, {"x/s01.mzml": {"archive": "A.zip", "crc32": "1", "size": 5, "other_archives": {
+                                      "b.zip": {"archive": "B.zip", "crc32": "3", "size": 7}}},
                                   "y/s02.mzml": {"archive": "B.zip", "crc32": "4", "size": 8}})
         with self.assertRaises(ValueError):
             ref["parse_archive_listing"](b"archive\tpath\tsize\tcrc32\nA.zip\tx.mzML\t1.5\t1\n")
         _says(_section("### 3.1"), "merged in record order", "the first row of a path wins")
+
+    def test_an_item_gets_the_content_of_the_archive_it_names(self):
+        ref = _reference()
+        listing = ref["parse_archive_listing"](b"archive\tpath\tsize\tcrc32\nA.zip\tS01.mzML\t5\t1\nB.zip\tS01.mzML\t7\t3\n")
+
+        def selected(archive):
+            triage = {"unit_id": "AN000001", "rows": [{"row_index": 0, "member_path": "S01.mzML", "archive": archive}]}
+            [entry] = ref["selection_canonical"](triage, listing)
+            return entry["crc32"], entry["size"]
+
+        self.assertEqual([selected(a) for a in ("A.zip", "b.ZIP", None, "C.zip")],
+                         [("00000001", 5), ("00000003", 7), ("00000001", 5), (None, None)])
+        same = ref["parse_archive_listing"](b"archive\tpath\tsize\tcrc32\nA.zip\tS01.mzML\t5\t1\nB.zip\tS01.mzML\t5\t1\n")
+        triage = {"unit_id": "AN000001", "rows": [{"row_index": 0, "member_path": "S01.mzML", "archive": "C.zip"}]}
+        self.assertEqual(ref["selection_canonical"](triage, same)[0]["size"], 5)
+        _says(_section("### 3.1"), "never another archive's content")
 
     def test_added_members_are_in_the_selection(self):
         ref = _reference()

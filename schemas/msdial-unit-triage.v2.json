@@ -357,6 +357,10 @@
         "sample_id": {"type": "string"},
         "raw_file": {"type": "string"},
         "member_path": {"type": ["string", "null"]},
+        "archive": {
+          "description": "The archive of member_path. Given only where several archives of the listing hold that path with different contents, so that the path alone names several files.",
+          "type": ["string", "null"]
+        },
         "reason": {
           "enum": [
             "belongs_to_other_unit",
