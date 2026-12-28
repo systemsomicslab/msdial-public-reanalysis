@@ -1,4 +1,5 @@
 """Exceptional disk placement retains the deposited, checksum-bound archive identity."""
+import json
 import tempfile
 import unittest
 from copy import deepcopy
@@ -394,6 +395,23 @@ class OneNameInSeveralArchivesTests(unittest.TestCase):
             part = {key: unit.manifest[key] for key in ("project", "input_directory", "input_lineage", "input_candidates")}
             part["split_from"] = {"manifest_path": str(owner), "analysis_unit_id": "unit"}
             self.assertEqual(["C1", "M1"], list(verifier._input_samples(part).values()))
+
+    def test_a_split_parts_own_rows_are_held_by_sum_1(self):
+        # INP-1 reads the raw owner's record for a part; SUM-1 reads the part's own rows with the owner's evidence.
+        for samples, status in ((("C1", "M1"), verifier.PASS), (("M1", "C1"), verifier.FAIL)):
+            with self.subTest(samples=samples), tempfile.TemporaryDirectory() as root:
+                unit = self.unit(root)
+                owner = Path(root) / "owner.json"
+                owner.write_bytes((unit.write() / "provenance" / "run-manifest.json").read_bytes())
+                part = {key: json.loads(json.dumps(unit.manifest[key]))
+                        for key in ("project", "input_directory", "input_lineage", "input_candidates")}
+                for row, sample in zip(part["input_lineage"]["rows"], samples):
+                    row["sample_id"] = sample
+                unit.manifest = {**part, "split_from": {"manifest_path": str(owner), "analysis_unit_id": "unit"}}
+                self.assertEqual(verifier.PASS, self.inp1(unit).status)
+                check = unit.sum1()
+                self.assertEqual(status == verifier.FAIL, check.status == verifier.FAIL, check.detail)
+                self.assertEqual(status == verifier.FAIL, "a1/S1.mzML to sample M1" in check.detail)
 
     def test_an_ordinary_unit_is_not_held_to_it(self):
         # The same contradiction where no archive has a folder of its own: the verdict is what it was.

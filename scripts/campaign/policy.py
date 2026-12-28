@@ -765,10 +765,37 @@ NOT_RETRYABLE_REFUSALS = frozenset({
     "curated_selection_polarity_split_invalid",
     "curated_selection_class_contrast_lost", "curated_selection_invalid", "curated_selection_not_ready",
     "curated_selection_handoff_mismatch", "curated_selection_record_mismatch", "curated_selection_child_unknown",
-    "curated_selection_empty", "curated_selection_selection_mismatch",
+    "curated_selection_empty", "curated_selection_selection_mismatch", "curated_selection_content_mismatch",
 })
 NOT_RETRYABLE_PREFIXES = ("attribution_", "cross_unit_", "curated_selection_")
 _REFUSAL_TOKEN = re.compile(r"(?<![a-z0-9_])(?:attribution|cross_unit|curated_selection)_[a-z0-9_]+")
+
+# THE REFUSALS WHOSE RAW DATA ARE HELD FOR A PERSON, with why. Interactive 0.5.88 refuses a unit where a kept member of
+# the download is not the file its listing was approved with: the deposit changed after the triage. The remedy is a new
+# triage from the very files that were just downloaded, so the raw data of such a unit are held, although it failed,
+# until an operator's release-held: no recheck of the runner's own deletes them. The raw data's own record
+# (raw_disposition and raw_detail) says so and not terminal_detail, which an operator's retry clears.
+RAW_HELD_REFUSALS = {
+    "curated_selection_content_mismatch": (
+        "a kept member of the download is not the file that was approved, so the unit has to be triaged again, from "
+        "the files that were just downloaded"
+    ),
+}
+RAW_HELD_FOR_PERSON = "held for a person"
+
+
+def raw_held_detail(code: str) -> str:
+    """The raw_detail of raw data held for a person after the refusal `code` (RAW_HELD_REFUSALS)."""
+    return f"{RAW_HELD_FOR_PERSON} [{code}]: {RAW_HELD_REFUSALS[code]}"
+
+
+def raw_held_for_person(unit: Mapping[str, Any]) -> str:
+    """The refusal this unit's raw data are held for a person after, or "": for raw data that are not held, or held for
+    any other cause, which the runner looks at again by itself."""
+    if unit.get("raw_disposition") != "held":
+        return ""
+    said = str(unit.get("raw_detail") or "")
+    return next((code for code in RAW_HELD_REFUSALS if said.startswith(f"{RAW_HELD_FOR_PERSON} [{code}]")), "")
 
 
 def not_retryable(detail: Any) -> dict[str, Any] | None:

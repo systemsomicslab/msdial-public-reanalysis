@@ -74,7 +74,9 @@ class UnitScript:
     # unit's lease to fetch a shared object, no bytes of its own, then ok); unsupported_inputs (the attribute stage
     # finds that every declared input is an archive holding no file MS-DIAL opens, and the failed-lease record
     # carries the exclusion disposition of the contract of 2026-10-15); unsupported_inputs_legacy (the same
-    # failure as an Interactive before the contract records it: no disposition)
+    # failure as an Interactive before the contract records it: no disposition); content_mismatch (Interactive 0.5.88:
+    # a kept member is not the file its listing was approved with, found once the archives are expanded: the store
+    # holds the object, the unit's claim on it is still pending, and nothing is linked into its raw tree)
     downloads: list[str] = field(default_factory=lambda: ["ok"])
     # run, split, skip, exclude, none, malformed; aif_hold (Interactive 0.5.31: a skip with hold true for a
     # multi-collision-energy AIF unit, aif_multi_ce_awaiting_console); aif_multi_ce (Interactive 0.5.34: such a unit
@@ -702,6 +704,23 @@ class FakeInteractive:
                            "reason_code": "attribution_coverage_below_minimum",
                            "attribution_coverage": {"reason": "attribution_coverage_below_minimum", "coverage": 0.23}}
                 self._update(manifest_path, lambda manifest: manifest.update(status="download_failed", download_failure=failure))
+                job.update(status="failed", error=failure["reason"], download_failure=json.loads(json.dumps(failure)))
+            elif outcome == "content_mismatch":
+                for url in self.world.unit_objects.get(job["unit"]) or []:
+                    if url not in self.objects:
+                        self.fetches.append((job["unit"], url))
+                        self.objects.add(url)
+                failure = {"reason": "curated_selection_refused [curated_selection_content_mismatch]: 1 of 2 member(s) the "
+                                     "curated selection keeps are not what was approved.",
+                           "error_type": "CuratedSelectionError", "stage": "extract", "retryable": False,
+                           "reason_code": "curated_selection_content_mismatch",
+                           "refusal": {"member_count": 1, "members": [{
+                               "member_path": "arm/S1.mzML", "archive": "arm_a.zip",
+                               "approved": {"archive": "arm_a.zip", "size": 10, "crc32": "0000000A"},
+                               "found": {"archive": "arm_a.zip", "size": 20, "crc32": "0000000B"}}]}}
+                self._update(manifest_path, lambda manifest: manifest.update(
+                    status="download_failed", download_failure=failure,
+                    downloads=[{"path": str(partial), "archive": True, "size_bytes": 1000}]))
                 job.update(status="failed", error=failure["reason"], download_failure=json.loads(json.dumps(failure)))
             elif outcome in ("unsupported_inputs", "unsupported_inputs_legacy"):
                 failure = unsupported_inputs_failure(job["unit"], disposition=outcome == "unsupported_inputs")

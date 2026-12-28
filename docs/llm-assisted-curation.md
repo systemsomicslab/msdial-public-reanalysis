@@ -768,7 +768,8 @@ in an earlier workspace is not carried into a reopened one.
 Every refusal is `retryable: false`. The codes are `curated_selection_invalid`, `_not_ready`,
 `_handoff_mismatch`, `_not_approved`, `_record_mismatch`, `_selection_mismatch`, `_child_unknown`,
 `_mixed_polarity`, `_member_unresolved`, `_empty` and `_class_contrast_lost` (each after the prefix
-`curated_selection`), and `triage_header_disagreement` (section 6).
+`curated_selection`), and `triage_header_disagreement` (section 6). From 0.5.88 the lease adds
+`curated_selection_content_mismatch`, after the download (section 6).
 
 **What Interactive records.** In `provenance\run-manifest.json`, under
 `project.repository_metadata.curated_selection` (`msdial-curated-selection.v1`), Interactive records:
@@ -1408,6 +1409,12 @@ deposit after the rest of the release is added beside the bundle.
     the handoff again and checks its Class again.
   - **A `selection_sha256` that differs between the plan and Interactive** is refused by Interactive before
     download, or held by the runner after it (`curated_selection_selection_mismatch`).
+  - **A kept member of the download that is not the file its listing was approved with** is refused by Interactive
+    0.5.88 as the archives are expanded (`curated_selection_content_mismatch`). The unit ends `failed` and is not
+    retried, and the campaign does not delete its raw data: the unit has to be triaged again, from the files just
+    downloaded. They are held (`raw_disposition: held`), in the unit's raw tree and in the download store, until an
+    operator's `release-held --unit KEY`. Neither the runner's recheck of held raw data nor a retry that stops before
+    its download deletes them. `status` gives the reason under `raw_held.for_a_person` and in the unit's warnings.
 - **Gate refusal** (rules P, C, S, D). The units of one download group that carry a curated selection wait
   at a barrier. They go on only once every sibling either has a unit manifest or has ended before its download.
   A sibling held before its download (at its handoff, say) is waited for as well, and the wait records it

@@ -40,7 +40,11 @@ for a recheck, so the rechecks every few hours happen. Every production attempt 
 as it ends. Raw data
 the rules delete and Interactive would not are "held", counted apart (summary), never reported as kept
 or deleted, and looked at again when the runner starts, every few hours and at an operator's
-release-held, until Interactive's own deletion takes them. The runner never records a person's reading
+release-held, until Interactive's own deletion takes them. One refusal holds them for a person instead
+(policy.RAW_HELD_REFUSALS: Interactive found that a kept member of the download is not the file that was approved, so
+the unit is triaged again from the files just downloaded). Such raw data, and the unit's claims in the download store,
+stay until an operator's release-held and nothing else looks at them; status says why they are held (raw_held,
+for_a_person, and the unit's warnings). The runner never records a person's reading
 (boundary 6): READ-1 holding the gate at exit 4 is a state it stores, and such a unit is reported as
 "outputs produced", never "completed".
 
@@ -309,6 +313,12 @@ INVALIDATED_AFTER_DONE_WARNING = (
 KEPT_WARNING = (
     "kept: a download-only unit, downloaded and kept for a person's review with its reasons; it was not run, and the "
     "campaign never deletes its raw data"
+)
+# What the status export says of a unit whose raw data are held for a person (policy.RAW_HELD_REFUSALS); the refusal
+# and its reason, the unit's raw_detail, are added.
+RAW_HELD_FOR_PERSON_WARNING = (
+    "raw data held for a person: the campaign deletes them only at an operator's release-held for the unit, once they "
+    "are no longer needed for the new triage"
 )
 # What the status export says of a unit in gate_held (the user's rule of 2026-10-02), and of one in
 # contract_held (that rule applied to a reply or a record the runner cannot read: "stop" is per unit).
@@ -581,6 +591,11 @@ def _downloads_next(unit: Mapping[str, Any]) -> bool:
     """Whether the unit's next call to a repository is its download: it holds no raw data yet."""
     state = unit["resume_state"] if unit["state"] in ledger_module.WAITING_STATES else unit["state"]
     return state in ("pending", "class_settled", "handoff_ready")
+
+
+def _fetched_bytes(manifest: Mapping[str, Any] | None) -> int:
+    """The bytes of the objects a failed lease had fetched, as its record lists them (downloads)."""
+    return sum(int(item.get("size_bytes") or 0) for item in (manifest or {}).get("downloads") or [] if isinstance(item, Mapping))
 
 
 def download_transfer(manifest: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -1125,7 +1140,8 @@ class Runner:
         attempt_id: int | None = None, job_id: str | None = None,
     ) -> bool:
         """Interactive refused the unit for good (policy.not_retryable): it ends failed, terminal reason
-        attribution_refused, with no retry counted and its raw data discarded under boundary 5 as for every failure."""
+        attribution_refused, with no retry counted and its raw data discarded under boundary 5 as for every failure,
+        unless the refusal holds them for a person (policy.RAW_HELD_REFUSALS)."""
         said = self.redact({**dict(detail), **dict(refusal), **({"job_id": job_id} if job_id else {})})
         record = ({"close_attempt": (attempt_id, "refused", False, said)} if attempt_id is not None
                   else {"new_attempt": {"step": step, "outcome": "refused", "counted": False, "detail": said}})
@@ -1798,7 +1814,7 @@ class Runner:
             elif self._pin_check_failed():
                 detail = "not released: the pinned identities changed since the approval"
             else:
-                raw, why = self._release_held(unit)
+                raw, why = self._release_held(unit, by_operator=True)
                 detail = f"released ({raw}): {why}" if raw in ("released", "discarded") else f"still held: {why}"
         elif request["action"] == "recheck_held":
             # The step a held unit was held at, made again now: for gate_held, the before-production gate; for
@@ -2126,9 +2142,10 @@ class Runner:
         excluded for the rest. Under a campaign that deletes raw data with boundary 5 live, the approval goes with
         it, and the store then collects an object no other unit still claims; otherwise the claims are released and
         nothing is deleted. A claim its lease materialized stays for Interactive's cleanup or discard, which release
-        it with the unit's raw tree. A unit of a group of one releases nothing here. What cannot be released is an
-        event, and never changes how the unit ends."""
-        if unit["role"] != "run" or not self._group_members(unit):
+        it with the unit's raw tree. A unit of a group of one releases nothing here. Nor does one whose raw data are held
+        for a person: its lease stopped before it linked the store's files, so the claim is what keeps them. What cannot
+        be released is an event, and never changes how the unit ends."""
+        if unit["role"] != "run" or policy.raw_held_for_person(unit) or not self._group_members(unit):
             return
         # A download-only unit's raw data are never deleted by the campaign: its claims go without the approval.
         deletes = (self.campaign["raw_retention_policy"] == "delete_after_validated_output" and self._live("5")
@@ -4006,7 +4023,11 @@ class Runner:
             raw = "held"
         # What it claimed of a download its group shares and never read, so the store may collect what no sibling
         # still needs; before the end is committed, and made again (to no effect) should the runner stop before it.
-        self._release_shared_claims(unit, pending)
+        # Not where the refusal it ends on leaves the files to a person: its claim keeps them in the store.
+        for_person = raw in ("held", "kept") and info.get("reason_code") in policy.RAW_HELD_REFUSALS
+        if not for_person:
+            self._release_shared_claims({**unit, "raw_disposition": raw, "raw_detail": detail}, pending)
+        fetched = _fetched_bytes(self._manifest(unit)) if for_person and unit["downloaded_bytes"] is None else 0
         # The gate reads a unit manifest; a unit that never downloaded has none to read.
         verdict = self._after_run_gate(unit, "final") if unit["manifest_path"] and Path(unit["manifest_path"]).is_file() else None
         exit_code = verdict.get("exit_code") if verdict else None
@@ -4015,17 +4036,21 @@ class Runner:
         self._move(
             unit, pending, terminal_reason=reason, terminal_detail=json.dumps(info, ensure_ascii=False, sort_keys=True),
             raw_disposition=raw, raw_detail=self.redact(detail), boundary=boundary, gate_exit_final=exit_code,
-            gate=("final", verdict) if verdict else None,
+            gate=("final", verdict) if verdict else None, **({"downloaded_bytes": fetched} if fetched else {}),
         )
         return True
 
-    def _discard_raw(self, unit: Mapping[str, Any]) -> tuple[str, str, str | None]:
+    def _discard_raw(self, unit: Mapping[str, Any], *, by_operator: bool = False) -> tuple[str, str, str | None]:
         """(raw disposition, detail, boundary crossed) for a unit ending without validated output, or ("wait",
         ...) to try again. Each deletion is the one Interactive performs for the unit's state: its cleanup for
         outputs that validated, else its discard (InteractivePort.discard: the approval-taking one once plan
         item 14 lands, the fallback until then). A deletion this Interactive cannot make as called (a tool or
         parameter it lacks, a reply of another shape) leaves the raw data held, looked at again at every start
-        and every few hours (_held_recheck): one unit's deletion pauses nothing, as "stop" is per unit."""
+        and every few hours (_held_recheck): one unit's deletion pauses nothing, as "stop" is per unit.
+
+        Raw data a refusal holds for a person (policy.RAW_HELD_REFUSALS) are deleted only `by_operator`, at a
+        release-held, or as an operator's skip ends the unit. A unit retried since and ended before another download
+        still holds them."""
         ending = unit["pending_terminal"] or unit["state"]
         manifest = self._manifest(unit) if unit["manifest_path"] else None
         if manifest is None:
@@ -4044,6 +4069,10 @@ class Runner:
             return "discarded", "deleted", "5"
         if status == policy.RAW_CLEANED_STATUS:
             return "released", "deleted by the cleanup of its validated outputs", "5"
+        refusal = _loads(unit["terminal_detail"]).get("reason_code")
+        refusal = refusal if refusal in policy.RAW_HELD_REFUSALS else policy.raw_held_for_person(unit)
+        if refusal and ending != "skipped" and not by_operator:
+            return "held", policy.raw_held_detail(refusal), None
         if not self._live("5"):
             return "kept", "no live approval covers boundary 5", None
         if policy.outputs_produced(manifest):
@@ -4144,11 +4173,13 @@ class Runner:
         Console kept refusing, a cleanup or discard this Interactive cannot make as called. Their units have ended, and nothing else looks at an ended unit again, so
         raw data held once stayed for good, counted as used space by the disk guard, even after Interactive
         could delete them. A runner started on such an Interactive, or a hold that has since cleared, now
-        releases them; their units end as they ended."""
+        releases them; their units end as they ended. Raw data held for a person (policy.raw_held_for_person) are not
+        looked at here: only the operator's release-held deletes them."""
         now = self.now()
         if self._held_checked_at is not None and (now - self._held_checked_at).total_seconds() < self.policy.held_recheck_seconds:
             return False
-        held = [unit for unit in self.ledger.units(ledger_module.TERMINAL_STATES) if unit["raw_disposition"] == "held"]
+        held = [unit for unit in self.ledger.units(ledger_module.TERMINAL_STATES)
+                if unit["raw_disposition"] == "held" and not policy.raw_held_for_person(unit)]
         if held and self._pin_check_failed():
             return False
         self._held_checked_at = now
@@ -4164,9 +4195,10 @@ class Runner:
             released |= raw in ("released", "discarded")
         return released
 
-    def _release_held(self, unit: Mapping[str, Any]) -> tuple[str, str]:
+    def _release_held(self, unit: Mapping[str, Any], *, by_operator: bool = False) -> tuple[str, str]:
         """Delete one ended unit's held raw data under boundary 5, with Interactive's own deletion for its
-        state, and record what became of them without changing how the unit ended."""
+        state, and record what became of them without changing how the unit ended. Raw data held for a person go only
+        `by_operator`."""
         if self.campaign["raw_retention_policy"] != "delete_after_validated_output":
             return "held", "the campaign keeps raw data"
         if not self._live("5"):
@@ -4174,9 +4206,13 @@ class Runner:
         if unit["role"] == "split_parent":
             raw, detail, boundary = self._split_parent_raw(unit, self._parts(unit))
         else:
-            raw, detail, boundary = self._discard_raw(unit)
+            raw, detail, boundary = self._discard_raw(unit, by_operator=by_operator)
         if raw not in ("released", "discarded"):
             return "held", detail
+        if policy.raw_held_for_person(unit):
+            # The claims its end left alone for that person: Interactive's discard releases those it finds by the unit's
+            # workspace, and this the ones of a workspace under another name.
+            self._release_shared_claims({**unit, "raw_disposition": raw, "raw_detail": detail}, str(unit["state"]))
         current = self._move(unit, unit["state"], raw_disposition=raw, raw_detail=self.redact(f"held, then {detail}"),
                              boundary=boundary, detail={"held_released": raw})
         self._write_record(current, current["state"], str(current["terminal_reason"]), raw, str(current["raw_detail"]),
@@ -4445,6 +4481,8 @@ def unit_status(unit: Mapping[str, Any], hold: str | None = None, automatic_rt_f
         warnings.append(DISPOSITION_HELD_WARNING + (f" (disposition: {hold})" if hold else ""))
     if unit["state"] == ledger_module.KEPT:
         warnings.append(KEPT_WARNING)
+    if policy.raw_held_for_person(unit):
+        warnings.append(f"{RAW_HELD_FOR_PERSON_WARNING} ({unit['raw_detail']})")
     if automatic_rt_fallback:
         warnings.append(AUTOMATIC_RT_FALLBACK_WARNING)
     if unit["state"] != DISPOSITION_HELD and policy.energy_sets_differ(_loads(unit.get("disposition_json"))):
@@ -4513,7 +4551,8 @@ def remaining_work(ledger: ledger_module.Ledger) -> list[str]:
     the Catalog and start an Interactive backend, outside any job, that nothing then stopped. Work is a unit
     that has not ended (a unit waiting for disk or held for a recheck among them), an operator request no
     runner has handled, or an ended unit holding raw data the rules delete, which the runner looks at again
-    while a live approval covers boundary 5 (_held_recheck)."""
+    while a live approval covers boundary 5 (_held_recheck). Raw data held for a person are no work: they wait for that
+    person's release-held, which is a request."""
     units = ledger.units()
     reasons = []
     # A unit Interactive's disposition holds waits for an operator's recheck-held, which is a request, and so is
@@ -4526,7 +4565,8 @@ def remaining_work(ledger: ledger_module.Ledger) -> list[str]:
     if requests:
         reasons.append(f"{len(requests)} operator request(s) wait for a runner")
     held = [unit for unit in units
-            if unit["state"] in ledger_module.TERMINAL_STATES and unit["raw_disposition"] == "held"]
+            if unit["state"] in ledger_module.TERMINAL_STATES and unit["raw_disposition"] == "held"
+            and not policy.raw_held_for_person(unit)]
     if held and ledger.campaign()["raw_retention_policy"] == "delete_after_validated_output" \
             and ledger.live_approval("5") is not None:
         reasons.append(f"{len(held)} ended unit(s) hold raw data the runner looks at again")
@@ -4543,6 +4583,11 @@ def summary(ledger: ledger_module.Ledger) -> dict[str, Any]:
         raw[unit["raw_disposition"]] = raw.get(unit["raw_disposition"], 0) + 1
     runner = ledger.runner()
     held = [unit for unit in units if unit["raw_disposition"] == "held"]
+    # Of them, those a refusal holds for a person (policy.RAW_HELD_REFUSALS), which no recheck of the runner deletes.
+    for_person = {unit["unit_key"]: policy.raw_held_for_person(unit) for unit in held if policy.raw_held_for_person(unit)}
+    person_reasons: dict[str, int] = {}
+    for code in for_person.values():
+        person_reasons[code] = person_reasons.get(code, 0) + 1
     gate_held = [unit for unit in units if unit["state"] == "gate_held"]
     contract_held = [unit for unit in units if unit["state"] == "contract_held"]
     disposition_held = [unit for unit in units if unit["state"] == DISPOSITION_HELD]
@@ -4593,7 +4638,12 @@ def summary(ledger: ledger_module.Ledger) -> dict[str, Any]:
         # Still on the volume, against the rules: the disk guard sees them as used space, and so should the
         # person reading this.
         "raw_held": {"units": len(held), "downloaded_bytes": sum(int(unit["downloaded_bytes"] or 0) for unit in held),
-                     "unit_keys": [unit["unit_key"] for unit in held]},
+                     "unit_keys": [unit["unit_key"] for unit in held],
+                     "for_a_person": {"units": len(for_person), "unit_keys": list(for_person),
+                                      "reasons": dict(sorted(person_reasons.items())),
+                                      "warning": RAW_HELD_FOR_PERSON_WARNING + " (" + "; ".join(
+                                          policy.raw_held_detail(code) for code in sorted(person_reasons)) + ")"
+                                      if for_person else None}},
         "downloads": {"finished": len(finished), "bytes": sum(int(item.get("bytes") or 0) for item in finished),
                       "through_store": len(transfers),
                       **{key: sum(int(item.get(key) or 0) for item in transfers)
