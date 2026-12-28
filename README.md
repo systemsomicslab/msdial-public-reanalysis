@@ -571,7 +571,15 @@ running on its declaration alone and declaring DDA, DIA, AIF or SWATH, is
 untargeted where its record leaves that unset
 (`untargeted_inferred_from_declared_acquisition`); ELIG-1 FAILs a campaign unit
 whose handoff leaves untargeted unset and whose disposition records neither
-that inference nor `untargeted_inferred_from_headers`.
+that inference nor `untargeted_inferred_from_headers`. It accepts one more,
+`untargeted_inferred_from_person_decided_acquisition` (Interactive 0.5.87),
+where a person decided the type of inputs whose headers were read and give
+Unknown: only with an `untargeted_inference` on the basis
+`person_decided_acquisition`, entries and no refusal in the disposition's
+`person_decided_acquisition`, and every running input typed by its own header
+or by the entry at its path. It FAILs where the handoff names a targeted
+acquisition (PRM, MRM, SRM, SIM or Targeted). ACQ-1 still proves each answer
+against the review log.
 
 The user's decision of 2026-10-31, from the verification campaign
 v5-mpst48-20261029, whose MPST000048 positive part hung three times out of

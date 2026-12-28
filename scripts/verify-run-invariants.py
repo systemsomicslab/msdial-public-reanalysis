@@ -358,6 +358,75 @@ def check_unit_identity(report: Report, provenance: dict | None, reason: str) ->
 UNTARGETED_FROM_HEADERS = "untargeted_inferred_from_headers"
 UNTARGETED_FROM_DECLARED_ACQUISITION = "untargeted_inferred_from_declared_acquisition"
 UNTARGETED_DECLARED_MODES = frozenset({"DDA", "DIA", "AIF", "SWATH"})
+# UNTARGETED BY A PERSON'S ACQUISITION DECISION (2026-12-28; Interactive 0.5.87). The rule of 2026-12-11 lets a person
+# decide the type of an input whose header was read, shows MS2 and gives Unknown. Such a unit's headers alone do not
+# show it untargeted, so Interactive records the inference under a name of its own, and ELIG-1 holds that name to what
+# it rests on (_person_untargeted_problem).
+UNTARGETED_FROM_PERSON_ACQUISITION = "untargeted_inferred_from_person_decided_acquisition"
+UNTARGETED_PERSON_BASIS = "person_decided_acquisition"
+# The words with which a repository names a targeted acquisition, as whole words of its acquisition mode.
+TARGETED_ACQUISITION_WORDS = frozenset({"PRM", "MRM", "SRM", "SIM", "TARGETED"})
+
+
+def _names_targeted_acquisition(value: object) -> bool:
+    return bool(TARGETED_ACQUISITION_WORDS & set(re.findall(r"[A-Z0-9]+", str(value or "").upper())))
+
+
+def _person_untargeted_problem(provenance: dict, disposition: dict, handoff_settings: dict) -> str:
+    """Why untargeted_inferred_from_person_decided_acquisition does not hold for this unit, or "".
+
+    It holds only where the disposition's untargeted_inference names the basis person_decided_acquisition, its
+    person_decided_acquisition has entries in by_input and refused none, every input this unit runs is typed DDA,
+    SWATH or AIF by its own header (or is an MS1-only file folded into the DDA run) or by one of those entries, and
+    neither the repository's handoff nor the declaration the disposition worked from names a targeted acquisition.
+    An entry types only the input at its path under the data root, never another file of the same name. Whether the
+    person really gave each answer is ACQ-1's to prove; nothing here replaces that."""
+    scripts = str(Path(__file__).resolve().parent)
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    from campaign.person_acquisition import RESULT_FIELD, RULE, TYPES, relative_key
+
+    said = f"its campaign disposition records {UNTARGETED_FROM_PERSON_ACQUISITION}"
+    inference = disposition.get("untargeted_inference")
+    if not isinstance(inference, dict) or inference.get("basis") != UNTARGETED_PERSON_BASIS:
+        return f"{said} without an untargeted_inference on the basis {UNTARGETED_PERSON_BASIS}"
+    declared = disposition.get("declared") if isinstance(disposition.get("declared"), dict) else {}
+    for mode in (handoff_settings.get("acquisition_mode"), declared.get("acquisition_mode")):
+        if _names_targeted_acquisition(mode):
+            return f"{said}, and the repository names a targeted acquisition ({mode}), over which nothing is inferred"
+    result = disposition.get(RESULT_FIELD)
+    by_input = result.get("by_input") if isinstance(result, dict) else None
+    if not isinstance(by_input, dict) or not by_input or result.get("rule") != RULE:
+        return f"{said}, and its {RESULT_FIELD} records no input decided under {RULE}"
+    if result.get("refused") != []:
+        return f"{said}, and its {RESULT_FIELD} does not say that no decision was refused"
+    decided = set()
+    for key, entry in by_input.items():
+        if not isinstance(entry, dict) or entry.get("acquisition_type") not in TYPES:
+            return f"{said}, and its {RESULT_FIELD} gives {key} no Console type"
+        try:
+            decided.add(relative_key(key))
+        except ValueError as error:
+            return f"{said}, and its {RESULT_FIELD} names an input it cannot mean: {error}"
+    candidates = [item for item in provenance.get("input_candidates") or [] if str(item or "").strip()]
+    held = {_path_key(item) for item in _excluded_candidates(provenance, candidates)}
+    running = [str(item) for item in candidates if _path_key(item) not in held]
+    if not running:
+        return f"{said}, and the manifest lists no running input it could stand for"
+    records = _per_file_records(provenance)
+    root = _data_root(provenance)
+    untyped = []
+    for path in running:
+        record = records.get(_path_key(path)) or {}
+        if (_record_header_console(record) in CONSOLE_ACQUISITION_TYPES
+                or record.get("console_acquisition_basis") == "folded_ms1_only"
+                or _aif_input_key(path, root).casefold() in decided):
+            continue
+        untyped.append(_aif_input_key(path, root))
+    if untyped:
+        return (f"{said}, and neither a header nor the person's decision types {len(untyped)} of the {len(running)} "
+                f"input(s) that run: {', '.join(untyped[:3])}")
+    return ""
 
 
 def _untargeted_basis_problem(provenance: dict) -> str:
@@ -367,8 +436,10 @@ def _untargeted_basis_problem(provenance: dict) -> str:
     campaign disposition must record the inference: from the headers (untargeted_inferred_from_headers), or, for a
     unit that ran on its declaration alone (acquisition_declared_only), from its declared DDA, DIA, AIF or SWATH
     acquisition (untargeted_inferred_from_declared_acquisition with its untargeted_inference; user decision,
-    2026-10-29). Nothing else stands for an unset declaration. A handoff that records no untargeted field at all,
-    and a unit outside a campaign, are not judged here."""
+    2026-10-29), or, where a person decided the type of inputs whose headers give none, from that decision
+    (untargeted_inferred_from_person_decided_acquisition; _person_untargeted_problem). Nothing else stands for an
+    unset declaration. A handoff that records no untargeted field at all, and a unit outside a campaign, are not
+    judged here."""
     project = provenance.get("project") if isinstance(provenance.get("project"), dict) else {}
     if project.get("untargeted") is not True:
         return ""
@@ -388,6 +459,8 @@ def _untargeted_basis_problem(provenance: dict) -> str:
         if UNTARGETED_FROM_HEADERS in warnings:
             return ""
         inference = disposition.get("untargeted_inference")
+        if UNTARGETED_FROM_PERSON_ACQUISITION in warnings:
+            return _person_untargeted_problem(provenance, disposition, settings)
         if UNTARGETED_FROM_DECLARED_ACQUISITION in warnings:
             mode = str((inference or {}).get("declared_acquisition_mode") or "").upper() if isinstance(inference, dict) else ""
             if (isinstance(inference, dict) and inference.get("basis") == "declared_acquisition"
@@ -396,7 +469,8 @@ def _untargeted_basis_problem(provenance: dict) -> str:
             return (f"its campaign disposition records {UNTARGETED_FROM_DECLARED_ACQUISITION} without a declared-only "
                     "run on a declared DDA, DIA, AIF or SWATH acquisition behind it")
     return ("the repository leaves untargeted unset, the project says untargeted, and no campaign disposition records "
-            f"the inference ({UNTARGETED_FROM_HEADERS} or {UNTARGETED_FROM_DECLARED_ACQUISITION})")
+            f"the inference ({UNTARGETED_FROM_HEADERS}, {UNTARGETED_FROM_DECLARED_ACQUISITION} or "
+            f"{UNTARGETED_FROM_PERSON_ACQUISITION})")
 
 
 def check_execution_allowed(report: Report, provenance: dict | None, reason: str) -> None:
@@ -407,8 +481,8 @@ def check_execution_allowed(report: Report, provenance: dict | None, reason: str
 
     UNTARGETED ON RECORD (user decision, 2026-10-29). Where the raw owner's Catalog handoff leaves untargeted unset,
     a campaign unit that runs as untargeted FAILs unless a binding disposition records the inference: from the
-    headers, or from a declared DDA, DIA, AIF or SWATH acquisition in a unit that ran on its declaration alone
-    (_untargeted_basis_problem).
+    headers, from a declared DDA, DIA, AIF or SWATH acquisition in a unit that ran on its declaration alone, or
+    from the types a person decided for inputs whose headers give none (_untargeted_basis_problem).
 
     RUN POLICY: blocks_run, as the user named it (2026-10-01). A unit judged ineligible, unresolved or
     split is not a run whose results mean anything.
