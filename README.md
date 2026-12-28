@@ -577,8 +577,10 @@ where a person decided the type of inputs whose headers were read and give
 Unknown: only with an `untargeted_inference` on the basis
 `person_decided_acquisition`, entries and no refusal in the disposition's
 `person_decided_acquisition`, and every running input typed by its own header
-or by the entry at its path. It FAILs where the handoff names a targeted
-acquisition (PRM, MRM, SRM, SIM or Targeted). ACQ-1 still proves each answer
+or by the entry at its path. It FAILs where a header that was read does not
+show MS1 and MS2, where the handoff names an acquisition other than DDA, DIA,
+AIF, SWATH, FullScan or Unknown, and where the study's title, description or
+unit attributes name a targeted method (targeted, PRM, MRM, SRM, SIM). ACQ-1 still proves each answer
 against the review log.
 
 The user's decision of 2026-10-31, from the verification campaign

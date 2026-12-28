@@ -412,6 +412,8 @@ class UntargetedFromAPersonDecisionTests(unittest.TestCase):
                         header_console_acquisition_type="DDA"),
             acq._record(excluded_file, "Unknown", None, outcome="ok", header_console_acquisition_type=None),
         ])
+        for record in self.unit.manifest["raw_metadata_preflight"]["summary"]["per_file"]:
+            record.update(has_ms1=True, has_ms2=True)
         disposition = acq._disposition([{"path": excluded_file, "reason": "acquisition_unresolved"}])
         disposition.update({
             "warnings": [self.WARNING],
@@ -445,9 +447,20 @@ class UntargetedFromAPersonDecisionTests(unittest.TestCase):
     def test_a_recorded_person_decision_beside_typed_headers_passes(self):
         self.assertEqual(acq.verifier.PASS, self.elig1().status, self.elig1().detail)
 
-    def test_an_ms1_only_input_folded_into_the_dda_run_is_typed_by_its_header(self):
-        self.records[1].update(acquisition_mode="FullScan", header_console_acquisition_type=None,
-                               console_acquisition_basis="folded_ms1_only", has_ms2=False)
+    def test_every_header_that_was_read_shows_ms1_and_ms2(self):
+        """As Interactive asks: of the files that do not run and of an MS1-only file folded into the run too."""
+        for index in (0, 1, 2):
+            for change in ({"has_ms1": False}, {"has_ms2": False}, {"has_ms2": None, "ms_levels": None},
+                           {"has_ms1": None, "has_ms2": None, "ms_levels": [2]}):
+                with self.subTest(index=index, change=change):
+                    before = dict(self.records[index])
+                    self.records[index].update(change)
+                    self.refused("MS1 and MS2")
+                    self.records[index].clear()
+                    self.records[index].update(before)
+        self.records[1].update(has_ms1=None, has_ms2=None, ms_levels=[1, 2])
+        self.assertEqual(acq.verifier.PASS, self.elig1().status, self.elig1().detail)
+        self.records[2].update(outcome="failed", has_ms1=None, has_ms2=None)
         self.assertEqual(acq.verifier.PASS, self.elig1().status, self.elig1().detail)
 
     def test_the_inference_must_name_its_basis(self):
@@ -488,7 +501,8 @@ class UntargetedFromAPersonDecisionTests(unittest.TestCase):
 
     def test_a_targeted_declaration_is_refused(self):
         settings = self.unit.manifest["project"]["repository_metadata"]["catalog_handoff"]["technical_settings"]
-        for mode in ("PRM", "MRM", "srm", "SIM", "Targeted", "LC-MRM/SRM", "targeted MS2"):
+        for mode in ("PRM", "MRM", "srm", "SIM", "Targeted", "LC-MRM/SRM", "targeted MS2", "dMRM", "scheduledMRM",
+                     "Pseudotargeted", "Parallel reaction monitoring", "tMS2", "Something else"):
             with self.subTest(handoff=mode):
                 settings["acquisition_mode"] = mode
                 self.refused("targeted acquisition")
@@ -496,9 +510,20 @@ class UntargetedFromAPersonDecisionTests(unittest.TestCase):
         self.disposition["declared"] = {"acquisition_mode": "PRM"}
         self.refused("targeted acquisition")
 
-    def test_words_that_only_contain_a_targeted_term_are_not_one(self):
+    def test_a_study_whose_text_names_a_targeted_method_is_refused(self):
+        handoff = self.unit.manifest["project"]["repository_metadata"]["catalog_handoff"]
+        for text in ({"title": "Targeted quantification by PRM"}, {"description": "by parallel reaction monitoring"},
+                     {"unit_attributes": {"ms method": ["LC-MS/MS (dMRM)"]}}, {"title": "targeted and untargeted"}):
+            with self.subTest(text=text):
+                handoff.update(title="", description="", unit_attributes={})
+                handoff.update(text)
+                self.refused("targeted method")
+        handoff.update(title="Untargeted profiling", description="NIST SRM 1950, non-targeted", unit_attributes={})
+        self.assertEqual(acq.verifier.PASS, self.elig1().status, self.elig1().detail)
+
+    def test_the_acquisitions_that_name_no_targeted_method_pass(self):
         settings = self.unit.manifest["project"]["repository_metadata"]["catalog_handoff"]["technical_settings"]
-        for mode in ("DDA", "Untargeted DDA", "Simultaneous MS1 and MS2", ""):
+        for mode in ("DDA", "dia", "AIF", "SWATH", "FullScan", "Unknown", "", None):
             with self.subTest(handoff=mode):
                 settings["acquisition_mode"] = mode
                 self.assertEqual(acq.verifier.PASS, self.elig1().status, self.elig1().detail)
