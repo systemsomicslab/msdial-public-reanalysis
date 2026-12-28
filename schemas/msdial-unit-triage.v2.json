@@ -358,7 +358,7 @@
         "raw_file": {"type": "string"},
         "member_path": {"type": ["string", "null"]},
         "archive": {
-          "description": "The archive of member_path. Given only where several archives of the listing hold that path with different contents, so that the path alone names several files.",
+          "description": "The archive of member_path. Given wherever the listing has any path in several archives, since Interactive may then unpack each archive to its own folder; expander 1.7.0 gave it only where several archives hold that very path with different contents, and none before it did.",
           "type": ["string", "null"]
         },
         "reason": {
