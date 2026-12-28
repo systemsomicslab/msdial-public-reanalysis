@@ -358,6 +358,127 @@ def check_unit_identity(report: Report, provenance: dict | None, reason: str) ->
 UNTARGETED_FROM_HEADERS = "untargeted_inferred_from_headers"
 UNTARGETED_FROM_DECLARED_ACQUISITION = "untargeted_inferred_from_declared_acquisition"
 UNTARGETED_DECLARED_MODES = frozenset({"DDA", "DIA", "AIF", "SWATH"})
+# UNTARGETED BY A PERSON'S ACQUISITION DECISION (2026-12-28; Interactive 0.5.87). The rule of 2026-12-11 lets a person
+# decide the type of an input whose header was read, shows MS2 and gives Unknown. Such a unit's headers alone do not
+# show it untargeted, so Interactive records the inference under a name of its own, and ELIG-1 holds that name to what
+# it rests on (_person_untargeted_problem).
+UNTARGETED_FROM_PERSON_ACQUISITION = "untargeted_inferred_from_person_decided_acquisition"
+UNTARGETED_PERSON_BASIS = "person_decided_acquisition"
+# The acquisitions a repository can name without naming a targeted one, and none; any other name infers nothing. As
+# Interactive's UNTARGETED_REPOSITORY_MODES.
+UNTARGETED_REPOSITORY_MODES = frozenset({"", "unknown", "dda", "dia", "aif", "swath", "fullscan"})
+# The outcomes of a header that was read, and the exclusions Interactive makes before it looks at a header.
+READ_HEADER_OUTCOMES = frozenset({"ok", "reused"})
+EXCLUDED_BEFORE_THE_HEADER = frozenset({"conversion_required", "vendor_companion_missing", "ion_mobility_out_of_scope"})
+# The Catalog has no name for a targeted method: a PRM study's acquisition is Unknown there, and only the study's text says
+# what it is. The words are Interactive's (raw_metadata_preflight.targeted_method_words).
+TARGETED_TEXT_FIELDS = ("title", "description", "unit_attributes")
+_TARGETED_METHOD = re.compile(
+    r"(?i:(?<!non-)(?<!non )(?<!un-)(?<!not )\b(?:pseudo|semi|quasi)?targeted\b)"
+    r"|\b[a-zA-Z]{0,2}(?:PRM|MRM|SIM)s?\b"
+    r"|(?<!NIST )\bSRMs?\b(?![\s-]*\d)"
+    r"|(?i:\b(?:parallel|multiple|selected|selective|single)[\s-]+(?:reaction|ion)[\s-]+monitoring\b)"
+)
+
+
+def targeted_method_words(handoff: "dict | None") -> list[str]:
+    """The words with which a study's own text (TARGETED_TEXT_FIELDS of its Catalog handoff) names a targeted method.
+
+    Untargeted and non-targeted are not such words, and neither is SRM with a number, the reference materials' name.
+    'Targeted' counts whatever it stands beside: a study of both kinds, or one of targeted drugs, needs a person."""
+    def texts(value: object) -> list[str]:
+        if isinstance(value, dict):
+            return [text for item in value.values() for text in texts(item)]
+        if isinstance(value, (list, tuple)):
+            return [text for item in value for text in texts(item)]
+        return [value] if isinstance(value, str) else []
+
+    fields = [handoff.get(name) for name in TARGETED_TEXT_FIELDS] if isinstance(handoff, dict) else []
+    found = (match.group(0) for text in texts(fields)
+             for match in _TARGETED_METHOD.finditer(re.sub("[\u2010-\u2015\u2212]", "-", text)))
+    return list(dict.fromkeys(found))
+
+
+def _header_shows(record: dict, name: str, level: int) -> bool:
+    """has_ms1 or has_ms2 as recorded, or read from ms_levels where the record has only those, as Interactive does."""
+    value = record.get(name)
+    if isinstance(value, bool):
+        return value
+    levels = record.get("ms_levels")
+    levels = levels.get("value") if isinstance(levels, dict) else levels
+    return level in {int(item) for item in levels if str(item).isdigit()} if isinstance(levels, list) else False
+
+
+def _person_untargeted_problem(provenance: dict, disposition: dict, handoff: dict) -> str:
+    """Why untargeted_inferred_from_person_decided_acquisition does not hold for this unit, or "".
+
+    It holds only where the disposition's untargeted_inference names the basis person_decided_acquisition, its
+    person_decided_acquisition has entries in by_input and refused none, every input this unit runs is typed DDA,
+    SWATH or AIF by its own header or by one of those entries, every header that was read shows MS1 and MS2, those of
+    files that do not run too, the acquisitions of the repository's handoff and of the declaration the disposition
+    worked from are among UNTARGETED_REPOSITORY_MODES, and the study's own text names no targeted method.
+    An entry types only the input at its path under the data root, never another file of the same name. Whether the
+    person really gave each answer is ACQ-1's to prove; nothing here replaces that."""
+    scripts = str(Path(__file__).resolve().parent)
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    from campaign.person_acquisition import RESULT_FIELD, RULE, TYPES, relative_key
+
+    said = f"its campaign disposition records {UNTARGETED_FROM_PERSON_ACQUISITION}"
+    inference = disposition.get("untargeted_inference")
+    if not isinstance(inference, dict) or inference.get("basis") != UNTARGETED_PERSON_BASIS:
+        return f"{said} without an untargeted_inference on the basis {UNTARGETED_PERSON_BASIS}"
+    declared = disposition.get("declared") if isinstance(disposition.get("declared"), dict) else {}
+    for mode in (handoff["technical_settings"].get("acquisition_mode"), declared.get("acquisition_mode")):
+        if str(mode or "").strip().casefold() not in UNTARGETED_REPOSITORY_MODES:
+            return (f"{said}, and the repository names a targeted acquisition or one this rule does not know ({mode}), "
+                    "over which nothing is inferred")
+    words = targeted_method_words(handoff)
+    if words:
+        return f"{said}, and the study's own text names a targeted method ({', '.join(words[:5])})"
+    result = disposition.get(RESULT_FIELD)
+    by_input = result.get("by_input") if isinstance(result, dict) else None
+    if not isinstance(by_input, dict) or not by_input or result.get("rule") != RULE:
+        return f"{said}, and its {RESULT_FIELD} records no input decided under {RULE}"
+    if result.get("refused") != []:
+        return f"{said}, and its {RESULT_FIELD} does not say that no decision was refused"
+    decided = set()
+    for key, entry in by_input.items():
+        if not isinstance(entry, dict) or entry.get("acquisition_type") not in TYPES:
+            return f"{said}, and its {RESULT_FIELD} gives {key} no Console type"
+        try:
+            decided.add(relative_key(key))
+        except ValueError as error:
+            return f"{said}, and its {RESULT_FIELD} names an input it cannot mean: {error}"
+    candidates = [item for item in provenance.get("input_candidates") or [] if str(item or "").strip()]
+    held = {_path_key(item) for item in _excluded_candidates(provenance, candidates)}
+    running = [str(item) for item in candidates if _path_key(item) not in held]
+    if not running:
+        return f"{said}, and the manifest lists no running input it could stand for"
+    records = _per_file_records(provenance)
+    root = _data_root(provenance)
+    early = {_path_key(item.get("path")) for item in disposition.get("excluded_inputs") or []
+             if isinstance(item, dict) and item.get("reason") in EXCLUDED_BEFORE_THE_HEADER}
+    unshown = []
+    for path in (str(item) for item in candidates if _path_key(item) not in early):
+        record = records.get(_path_key(path)) or {}
+        if record.get("outcome", "ok") in READ_HEADER_OUTCOMES and record and not (
+                _header_shows(record, "has_ms1", 1) and _header_shows(record, "has_ms2", 2)):
+            unshown.append(_aif_input_key(path, root))
+    if unshown:
+        return (f"{said}, and the headers of {len(unshown)} input(s) do not show MS1 and MS2: "
+                f"{', '.join(unshown[:3])}")
+    untyped = []
+    for path in running:
+        record = records.get(_path_key(path)) or {}
+        if (_record_header_console(record) in CONSOLE_ACQUISITION_TYPES
+                or _aif_input_key(path, root).casefold() in decided):
+            continue
+        untyped.append(_aif_input_key(path, root))
+    if untyped:
+        return (f"{said}, and neither a header nor the person's decision types {len(untyped)} of the {len(running)} "
+                f"input(s) that run: {', '.join(untyped[:3])}")
+    return ""
 
 
 def _untargeted_basis_problem(provenance: dict) -> str:
@@ -367,8 +488,10 @@ def _untargeted_basis_problem(provenance: dict) -> str:
     campaign disposition must record the inference: from the headers (untargeted_inferred_from_headers), or, for a
     unit that ran on its declaration alone (acquisition_declared_only), from its declared DDA, DIA, AIF or SWATH
     acquisition (untargeted_inferred_from_declared_acquisition with its untargeted_inference; user decision,
-    2026-10-29). Nothing else stands for an unset declaration. A handoff that records no untargeted field at all,
-    and a unit outside a campaign, are not judged here."""
+    2026-10-29), or, where a person decided the type of inputs whose headers give none, from that decision
+    (untargeted_inferred_from_person_decided_acquisition; _person_untargeted_problem). Nothing else stands for an
+    unset declaration. A handoff that records no untargeted field at all, and a unit outside a campaign, are not
+    judged here."""
     project = provenance.get("project") if isinstance(provenance.get("project"), dict) else {}
     if project.get("untargeted") is not True:
         return ""
@@ -388,6 +511,8 @@ def _untargeted_basis_problem(provenance: dict) -> str:
         if UNTARGETED_FROM_HEADERS in warnings:
             return ""
         inference = disposition.get("untargeted_inference")
+        if UNTARGETED_FROM_PERSON_ACQUISITION in warnings:
+            return _person_untargeted_problem(provenance, disposition, handoff)
         if UNTARGETED_FROM_DECLARED_ACQUISITION in warnings:
             mode = str((inference or {}).get("declared_acquisition_mode") or "").upper() if isinstance(inference, dict) else ""
             if (isinstance(inference, dict) and inference.get("basis") == "declared_acquisition"
@@ -396,7 +521,8 @@ def _untargeted_basis_problem(provenance: dict) -> str:
             return (f"its campaign disposition records {UNTARGETED_FROM_DECLARED_ACQUISITION} without a declared-only "
                     "run on a declared DDA, DIA, AIF or SWATH acquisition behind it")
     return ("the repository leaves untargeted unset, the project says untargeted, and no campaign disposition records "
-            f"the inference ({UNTARGETED_FROM_HEADERS} or {UNTARGETED_FROM_DECLARED_ACQUISITION})")
+            f"the inference ({UNTARGETED_FROM_HEADERS}, {UNTARGETED_FROM_DECLARED_ACQUISITION} or "
+            f"{UNTARGETED_FROM_PERSON_ACQUISITION})")
 
 
 def check_execution_allowed(report: Report, provenance: dict | None, reason: str) -> None:
@@ -407,8 +533,8 @@ def check_execution_allowed(report: Report, provenance: dict | None, reason: str
 
     UNTARGETED ON RECORD (user decision, 2026-10-29). Where the raw owner's Catalog handoff leaves untargeted unset,
     a campaign unit that runs as untargeted FAILs unless a binding disposition records the inference: from the
-    headers, or from a declared DDA, DIA, AIF or SWATH acquisition in a unit that ran on its declaration alone
-    (_untargeted_basis_problem).
+    headers, from a declared DDA, DIA, AIF or SWATH acquisition in a unit that ran on its declaration alone, or
+    from the types a person decided for inputs whose headers give none (_untargeted_basis_problem).
 
     RUN POLICY: blocks_run, as the user named it (2026-10-01). A unit judged ineligible, unresolved or
     split is not a run whose results mean anything.

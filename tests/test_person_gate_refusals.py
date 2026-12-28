@@ -393,5 +393,157 @@ class PersonGateRefusalTests(unittest.TestCase):
                 self.assertEqual(expected, checks[0]["status"], checks[0]["detail"])
 
 
+class UntargetedFromAPersonDecisionTests(unittest.TestCase):
+    """ELIG-1 accepts untargeted_inferred_from_person_decided_acquisition (Interactive 0.5.87) only with the person's
+    per-input decision behind every running input whose header gives no type, and never over a targeted declaration."""
+
+    WARNING = "untargeted_inferred_from_person_decided_acquisition"
+    PERSON, TYPED, OUT = "folder/S0.mzML", "folder/S1.mzML", "folder/S2.mzML"
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.unit = acq.Unit(self.temp.name)
+        person_file, typed_file, excluded_file = self.unit.inputs([self.PERSON, self.TYPED, self.OUT])
+        self.unit.preflight([
+            acq._record(person_file, "Unknown", "DDA", outcome="ok", console_acquisition_basis="person_answer",
+                        header_console_acquisition_type=None),
+            acq._record(typed_file, "DDA", "DDA", outcome="ok", console_acquisition_basis="header",
+                        header_console_acquisition_type="DDA"),
+            acq._record(excluded_file, "Unknown", None, outcome="ok", header_console_acquisition_type=None),
+        ])
+        for record in self.unit.manifest["raw_metadata_preflight"]["summary"]["per_file"]:
+            record.update(has_ms1=True, has_ms2=True)
+        disposition = acq._disposition([{"path": excluded_file, "reason": "acquisition_unresolved"}])
+        disposition.update({
+            "warnings": [self.WARNING],
+            "untargeted_inference": {"basis": "person_decided_acquisition", "rule": self.WARNING,
+                                     "person_decided_inputs": 1, "header_typed_inputs": 1},
+            RESULT: {"rule": RULE, "key_basis": "path_relative_to_input_directory", "refused": [],
+                     "by_input": {KEY: {"member_path": self.PERSON, "acquisition_type": "DDA"}}},
+        })
+        self.unit.manifest["campaign_disposition"] = disposition
+        self.unit.manifest["project"].update({"untargeted": True, "repository_metadata": {"catalog_handoff": {
+            "technical_settings": {"ion_mode": "Positive", "acquisition_mode": "Unknown", "untargeted": None}}}})
+
+    @property
+    def disposition(self):
+        return self.unit.manifest["campaign_disposition"]
+
+    @property
+    def records(self):
+        return self.unit.manifest["raw_metadata_preflight"]["summary"]["per_file"]
+
+    def elig1(self):
+        report = acq.verifier.Report(self.unit.root)
+        acq.verifier.check_execution_allowed(report, self.unit.manifest, "")
+        return acq._check(report, "ELIG-1")
+
+    def refused(self, words):
+        check = self.elig1()
+        self.assertEqual(acq.verifier.FAIL, check.status, check.detail)
+        self.assertIn(words, check.detail)
+
+    def test_a_recorded_person_decision_beside_typed_headers_passes(self):
+        self.assertEqual(acq.verifier.PASS, self.elig1().status, self.elig1().detail)
+
+    def test_every_header_that_was_read_shows_ms1_and_ms2(self):
+        """As Interactive asks: of the files that do not run and of an MS1-only file folded into the run too."""
+        for index in (0, 1, 2):
+            for change in ({"has_ms1": False}, {"has_ms2": False}, {"has_ms2": None, "ms_levels": None},
+                           {"has_ms1": None, "has_ms2": None, "ms_levels": [2]}):
+                with self.subTest(index=index, change=change):
+                    before = dict(self.records[index])
+                    self.records[index].update(change)
+                    self.refused("MS1 and MS2")
+                    self.records[index].clear()
+                    self.records[index].update(before)
+        self.records[1].update(has_ms1=None, has_ms2=None, ms_levels=[1, 2])
+        self.assertEqual(acq.verifier.PASS, self.elig1().status, self.elig1().detail)
+        self.records[2].update(outcome="failed", has_ms1=None, has_ms2=None)
+        self.assertEqual(acq.verifier.PASS, self.elig1().status, self.elig1().detail)
+
+    def test_the_inference_must_name_its_basis(self):
+        for inference in (None, {}, "person_decided_acquisition", {"basis": "declared_acquisition"}):
+            with self.subTest(inference=inference):
+                self.disposition["untargeted_inference"] = inference
+                self.refused("basis")
+
+    def test_the_decision_must_have_entries_and_no_refusal(self):
+        entries = self.disposition[RESULT]["by_input"]
+        for change in ({"by_input": {}}, {"by_input": None}, {"refused": [{"input_key": KEY}]}, {"refused": None},
+                       {"rule": "another_rule"},
+                       {"by_input": {KEY: {"member_path": self.PERSON, "acquisition_type": "PRM"}}},
+                       {"by_input": {KEY: "DDA"}}):
+            with self.subTest(change=change):
+                self.disposition[RESULT] = {"rule": RULE, "by_input": copy.deepcopy(entries), "refused": [], **change}
+                self.refused("person_decided_acquisition")
+        self.disposition.pop(RESULT)
+        self.refused("person_decided_acquisition")
+
+    def test_an_input_typed_by_neither_is_refused(self):
+        self.records[1].update(acquisition_mode="Unknown", header_console_acquisition_type=None,
+                               console_acquisition_basis="declaration")
+        self.refused("S1.mzML")
+
+    def test_an_entry_for_a_file_of_the_same_name_in_another_folder_types_nothing(self):
+        by_input = self.disposition[RESULT]["by_input"]
+        by_input["another/s0.mzml"] = by_input.pop(KEY)
+        self.refused("S0.mzML")
+
+    def test_an_input_without_a_record_is_refused(self):
+        self.unit.inputs([self.PERSON, self.TYPED, "folder/S3.mzML"])
+        self.refused("S3.mzML")
+
+    def test_a_unit_that_lists_no_inputs_is_refused(self):
+        self.unit.manifest["input_candidates"] = []
+        self.refused("no running input")
+
+    def test_a_targeted_declaration_is_refused(self):
+        settings = self.unit.manifest["project"]["repository_metadata"]["catalog_handoff"]["technical_settings"]
+        for mode in ("PRM", "MRM", "srm", "SIM", "Targeted", "LC-MRM/SRM", "targeted MS2", "dMRM", "scheduledMRM",
+                     "Pseudotargeted", "Parallel reaction monitoring", "tMS2", "Something else"):
+            with self.subTest(handoff=mode):
+                settings["acquisition_mode"] = mode
+                self.refused("targeted acquisition")
+        settings["acquisition_mode"] = "Unknown"
+        self.disposition["declared"] = {"acquisition_mode": "PRM"}
+        self.refused("targeted acquisition")
+
+    def test_a_study_whose_text_names_a_targeted_method_is_refused(self):
+        handoff = self.unit.manifest["project"]["repository_metadata"]["catalog_handoff"]
+        for text in ({"title": "Targeted quantification by PRM"}, {"description": "by parallel reaction monitoring"},
+                     {"unit_attributes": {"ms method": ["LC-MS/MS (dMRM)"]}}, {"title": "targeted and untargeted"}):
+            with self.subTest(text=text):
+                handoff.update(title="", description="", unit_attributes={})
+                handoff.update(text)
+                self.refused("targeted method")
+        handoff.update(title="Untargeted profiling", description="NIST SRM 1950, non-targeted", unit_attributes={})
+        self.assertEqual(acq.verifier.PASS, self.elig1().status, self.elig1().detail)
+
+    def test_the_acquisitions_that_name_no_targeted_method_pass(self):
+        settings = self.unit.manifest["project"]["repository_metadata"]["catalog_handoff"]["technical_settings"]
+        for mode in ("DDA", "dia", "AIF", "SWATH", "FullScan", "Unknown", "", None):
+            with self.subTest(handoff=mode):
+                settings["acquisition_mode"] = mode
+                self.assertEqual(acq.verifier.PASS, self.elig1().status, self.elig1().detail)
+
+    def test_a_split_part_is_held_to_its_own_inputs_under_its_parents_decision(self):
+        parent = copy.deepcopy(self.unit.manifest)
+        path = self.unit.root / "parent.json"
+        part = self.unit.manifest
+        part.pop("campaign_disposition")
+        part["split_from"] = {"manifest_path": str(path)}
+        part["input_candidates"] = part["input_candidates"][:1]
+        path.write_text(json.dumps(parent), encoding="utf-8")
+        self.assertEqual(acq.verifier.PASS, self.elig1().status, self.elig1().detail)
+
+        parent["campaign_disposition"][RESULT]["by_input"] = {
+            "folder/s1.mzml": {"member_path": self.TYPED, "acquisition_type": "DDA"}}
+        path.write_text(json.dumps(parent), encoding="utf-8")
+        part.pop("raw_metadata_preflight")
+        self.refused("S0.mzML")
+
+
 if __name__ == "__main__":
     unittest.main()
