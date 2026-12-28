@@ -167,13 +167,13 @@ class LineageUnit:
                          {"member_objects": len(members), "members_sha256": "ab" * 32})
 
     def converted_input(self, source: Path, *, source_sha256: str | None = None, status: str = "converted",
-                        source_row: dict | None = None) -> tuple[dict, dict]:
-        """source converted to raw/converted/<stem>.mzML, recorded as convert_mzxml_to_mzml records it.
+                        source_row: dict | None = None, folder: str = "") -> tuple[dict, dict]:
+        """source converted to raw/converted/<folder>/<stem>.mzML, recorded as convert_mzxml_to_mzml records it.
 
         Two spectra, an MS1 and an MS2, each recording negative polarity. A conversion that did not
         complete leaves none of its output behind.
         """
-        output = self.root / "raw" / "converted" / (source.stem + ".mzML")
+        output = self.root / "raw" / "converted" / folder / (source.stem + ".mzML")
         output.parent.mkdir(parents=True, exist_ok=True)
         written = b"<mzML/>" + source.name.encode()
         if status == "converted":

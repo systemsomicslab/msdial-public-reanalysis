@@ -1598,8 +1598,9 @@ each copy is now a file of its own, named by its archive and its path:
   now writes the archives (`X-SCOPE`).
 A path whose copies all agree in size and CRC32 stays one file, and every payload and `selection_sha256` of a listing
 without a repeated path is what it was. Interactive unpacks each archive of such a unit into a folder of its own and
-records it in `archive_placements` (`same_name_in_several_archives`); the gate's INP-1 then holds a file to what the
-declaration names of the archive whose folder it lies in.
+records it in `archive_placements` (`same_name_in_several_archives`); the gate's INP-1 and SUM-1 then hold a file, and
+the sample the input lineage gives it, to what the declaration names of the archive whose folder it lies in. An input
+converted from mzXML is held by its mzXML.
 
 Future work:
 - direct answers to `triage_header_disagreement` taken by a runner request (accept the header, accept the

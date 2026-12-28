@@ -4301,6 +4301,16 @@ def _declared_of_archive(declared: "list | None", archive: str, inner: str) -> l
             and _declared_input_key(entry.get("path")) in forms]
 
 
+def _declared_samples_of_archive(declared: "list | None", archive: str, inner: str) -> set[str]:
+    """The samples the declaration names for the file at ``inner`` of ``archive``: those of its most specific path, as
+    Interactive matches it, and of the entries for that archive before those for none. Empty where it names none."""
+    entries = _declared_of_archive(declared, archive, inner)
+    longest = max((len(_declared_input_key(entry.get("path"))) for entry in entries), default=0)
+    entries = [entry for entry in entries if len(_declared_input_key(entry.get("path"))) == longest]
+    entries = [entry for entry in entries if entry.get("archive")] or entries
+    return {str(entry.get("sample_id") or "").strip() for entry in entries} - {""}
+
+
 def _samples_of_two_archives(manifest: dict) -> "Callable[[str, str], bool]":
     """Whether two files are one path of two archives, each in its archive's own folder and declared from that archive
     for a sample of its own: two samples' files, never one sample's in two encodings (2026-12-28)."""
@@ -4404,7 +4414,13 @@ def _archive_placement_bound(owner: dict, record: dict, listing: _ArchiveListing
 
 
 def _archive_declaration_problems(manifest: dict) -> list[str]:
-    """Independently hold exceptional maps to cross-record identity and the Catalog's archive."""
+    """Independently hold exceptional maps to cross-record identity and the Catalog's archive.
+
+    Where archives lie each in a folder of its own (_archive_folders), a file's name does not say whose it is, so each
+    lineage row there is held to what the declaration names of the archive it came from: the file itself, for an input,
+    and its sample, for an input and for a file the lease excluded. The analysis CSV is written from the lineage, so a
+    wrong sample is in both, and only the declaration contradicts it. A converted input lies outside those folders and
+    is held by the mzXML its conversion read (_row_member). No other unit has such a folder, and none is read here."""
     records = manifest.get("archive_extractions") or []
     mapped = [record for record in records if isinstance(record, dict) and record.get("placement_map")]
     metadata = (manifest.get("project") or {}).get("repository_metadata") or {}
@@ -4413,11 +4429,20 @@ def _archive_declaration_problems(manifest: dict) -> list[str]:
     declared = (manifest.get("project") or {}).get("analysis_inputs") or []
     folders, problems = _archive_folders(manifest)
     place = _in_archive_folder(manifest)
-    for relative in [_aif_input_key(str(row.get("path") or ""), root) for row in _lineage_rows(manifest)] if folders else ():
-        archive, inner = place(relative) or ("", "")
-        if archive and not _declared_of_archive(declared, archive, inner) and any(
-                _declared_of_archive(declared, other, inner) for other in folders.values() if other != archive):
-            problems.append(f"the declaration names {inner} of another archive, not of {archive}: {relative}")
+    for part in ("rows", "excluded") if folders else ():
+        for row in _lineage_rows(manifest, part):
+            relative = _row_member(row, root)
+            archive, inner = place(relative) or ("", "")
+            if not archive:
+                continue
+            if part == "rows" and not _declared_of_archive(declared, archive, inner) and any(
+                    _declared_of_archive(declared, other, inner) for other in folders.values() if other != archive):
+                problems.append(f"the declaration names {inner} of another archive, not of {archive}: {relative}")
+            sample = str(row.get("sample_id") or "").strip()
+            theirs = _declared_samples_of_archive(declared, archive, inner)
+            if sample and theirs and sample not in theirs:
+                problems.append(f"the input lineage gives {relative} to sample {sample}, and the declaration names "
+                                f"{inner} of {archive} for {', '.join(sorted(theirs))}")
     if not mapped and not omissions and not any(isinstance(record, dict) and record.get("omitted_members")
                                               for record in records):
         return problems
@@ -10105,7 +10130,8 @@ def _declared_samples(manifest: dict) -> tuple[dict[str, str], dict[str, str]]:
     return by_path, by_archive
 
 
-def _declared_sample_of(manifest: dict, row: dict, declared: tuple[dict[str, str], dict[str, str]]) -> str:
+def _declared_sample_of(manifest: dict, row: dict, declared: tuple[dict[str, str], dict[str, str]],
+                        place: "Callable[[str], tuple[str, str] | None]") -> str:
     """The sample the Catalog declared a lineage row's input for, read as Interactive's CSV builder reads it.
 
     Interactive's build_input_lineage fills a row's sample_id only where exactly one of the unit's samples
@@ -10119,7 +10145,15 @@ def _declared_sample_of(manifest: dict, row: dict, declared: tuple[dict[str, str
     row does name a sample, that is still the one, as this check always read it (_input_samples). A
     container its archive unpacked under another name than the one declared is matched by neither, and is
     left to the name.
+
+    A file in its archive's own folder (``place``, _in_archive_folder of the manifest that unpacked it) has a path
+    that names files of several archives: its sample is the one declared for the file of that archive, and a
+    converted input's the one declared for its mzXML.
     """
+    file = place(_row_member(row, str(manifest.get("input_directory") or "")))
+    if file is not None:
+        of_archive = _declared_samples_of_archive(_declared_inputs(manifest.get("project") or {})[0], *file)
+        return next(iter(of_archive)) if len(of_archive) == 1 else ""
     by_path, by_archive = declared
     if not by_path:
         return ""
@@ -10128,12 +10162,6 @@ def _declared_sample_of(manifest: dict, row: dict, declared: tuple[dict[str, str
     path = _path_key(row["path"])
     if root and path.startswith(root + os.sep):
         relative = path[len(root) + 1:].replace(os.sep, "/").casefold()
-        place = _in_archive_folder(manifest)(relative)
-        if place is not None:
-            # One path of several archives: the sample is the one declared for the file of this archive.
-            of_archive = {str(entry.get("sample_id") or "").strip() for entry in
-                          _declared_of_archive(_declared_inputs(manifest.get("project") or {})[0], *place)}
-            return next(iter(of_archive)) if len(of_archive) == 1 else ""
         form = next((form for form in _allowlist_forms(relative) if form in by_path), None)
         if form is not None:
             return by_path[form]
@@ -10152,7 +10180,10 @@ def _input_samples(provenance: dict, parts: tuple[str, ...] = ("rows",)) -> dict
     gives it. ``parts`` are the lineage's inputs ("rows") and what the lease excluded ("excluded").
     """
     samples: dict[str, str] = {}
-    for manifest in _lineage_manifests(provenance):
+    manifests = _lineage_manifests(provenance)
+    # A split part has no extraction record: its raw owner's, the last of them, says which archive a folder is.
+    place = _in_archive_folder(manifests[-1])
+    for manifest in manifests:
         declared: "tuple[dict[str, str], dict[str, str]] | None" = None
         for part in parts:
             for row in _lineage_rows(manifest, part):
@@ -10162,7 +10193,7 @@ def _input_samples(provenance: dict, parts: tuple[str, ...] = ("rows",)) -> dict
                 sample = str(row.get("sample_id") or "").strip()
                 if not sample:
                     declared = declared if declared is not None else _declared_samples(manifest)
-                    sample = _declared_sample_of(manifest, row, declared)
+                    sample = _declared_sample_of(manifest, row, declared, place)
                 samples[key] = sample
     return samples
 
