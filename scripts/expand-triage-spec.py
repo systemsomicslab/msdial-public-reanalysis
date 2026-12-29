@@ -46,6 +46,11 @@ copy is a member of its own, named by its archive and its path; before, only the
 says which copy with `archive`: in a member match, in a group's resolve, or on an exception. The payload then gives each
 item's archive, an excluded row's included, and an archive's name is read for tokens as a folder's is. A listing
 without such a path expands to the payloads it gave before.
+
+Interactive unpacks each archive of such a deposit to a folder of its own, and then every item has to name its archive,
+not only one whose own path repeats. From 1.7.1 (2026-12-28) an excluded row names the archive of its file wherever the
+listing has any path in several archives, as kept rows and members do in every payload: the rows of a polarity-split
+child are made of its parent's excluded rows. A listing with no path in several archives expands as before.
 """
 
 from __future__ import annotations
@@ -61,7 +66,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
-EXPANDER_VERSION = "1.7.0"
+EXPANDER_VERSION = "1.7.1"
 SPEC_SCHEMA_ID = "msdial-unit-triage-spec.v1"
 PAYLOAD_SCHEMA_ID = "msdial-unit-triage.v2"
 SKILL_NAME = "msdial-unit-triage"
@@ -231,6 +236,11 @@ class Listing:
         self.holders: dict[str, set[str]] = {}  # key -> the archives that hold it (several where their copies agree)
         self.copies: dict[str, dict[str, str]] = {}  # a repeated path's member key -> {archive key: the copy's key}
         self._plain: dict[str, str] = {}  # a copy's key -> its path without its archive
+        places: dict[str, set[str]] = {}  # every listed path, raw data or not -> the archives that hold it
+        for m in listed:
+            if vt.archive_key(m.archive):
+                places.setdefault(vt._norm_path(m.path).casefold(), set()).add(vt.archive_key(m.archive))  # noqa: SLF001
+        self.several_archives = any(len(held) > 1 for held in places.values())  # at least one path is in several
         for m, before in zip(placed, listed):
             if m.disposition == "expanded_archive":
                 continue
@@ -252,8 +262,10 @@ class Listing:
         """The member as a finding names it and its tokens are read: with its archive where the path alone is several."""
         return self.resolver.original.get(key, key)
 
-    def by_archive(self, key: str | None) -> bool:
-        return key in self._plain
+    def said_archive(self, key: str | None) -> dict[str, str | None]:
+        """What an excluded row says of its file's archive: its name wherever the listing has any path in several
+        archives, else nothing (kept rows and members always give it)."""
+        return {"archive": self.archive[key]} if key is not None and self.several_archives else {}
 
     def named(self, path: str, archive: str | None) -> tuple[str | None, str]:
         """(the member an exception names by path and archive, ""), or (None, why there is no single one)."""
@@ -1045,7 +1057,7 @@ class Expander:
                 reason, owner, detail, confidence, rationale = self._exclusion(item.rule, unit, True)
                 excluded_rows.append({"row_index": view.index, "sample_id": view.sample_id, "raw_file": view.raw_file,
                                       "member_path": member,
-                                      **({"archive": self.listing.archive[item.key]} if self.listing.by_archive(item.key) else {}),
+                                      **self.listing.said_archive(item.key),
                                       "reason": reason, "belongs_to_unit": owner, "detail": detail,
                                       "confidence": confidence, "rationale": rationale, "rule_id": item.rule.id})
         for item in sorted(members, key=lambda i: (i.key or "", self.listing.path(i.key or ""))):

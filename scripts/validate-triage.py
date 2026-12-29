@@ -362,7 +362,8 @@ def _split_members(payload: Mapping[str, Any]) -> frozenset[str]:
 
 def _split_archives(payload: Mapping[str, Any]) -> dict[str, set[str]]:
     """{member path: the archives named with it} of what a payload left out for polarity switching. A row names its
-    archive only where several hold the path (view_by_archive), so an empty set says nothing about the archive."""
+    archive only where the listing has a path in several archives, and before expander 1.7.1 only where that was its own
+    path, so an empty set says nothing about the archive."""
     out: dict[str, set[str]] = defaultdict(set)
     for item in [*polarity_split_rows(payload), *polarity_split_members(payload)]:
         if item.get("member_path"):

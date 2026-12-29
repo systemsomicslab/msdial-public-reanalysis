@@ -1602,7 +1602,14 @@ each copy is now a file of its own, named by its archive and its path:
   acquisition decision, a shared-content or header-questionable flag) for such a path;
 - a payload that names no archive but the first is read by path, as before, with the same verdict: `T-MEMBER` adds a
   note that other archives hold files of those names. A revision of such a study names every unit, since the expander
-  now writes the archives (`X-SCOPE`).
+  now writes the archives (`X-SCOPE`);
+- **from expander 1.7.1, a left-out row names the archive of its file wherever the listing has any path in several
+  archives**, also where its own path is in one alone. 1.7.0 gave it only where the row's own path repeated. The rows of
+  a polarity-split child are made of its parent's left-out rows, and Interactive, once it unpacks each archive to its
+  own folder, wants the archive of every kept row: it refused such a child after the download
+  (`curated_selection_member_unresolved`). Any listed path counts, a read-me file too, since Interactive compares every
+  file. A payload expanded before 1.7.1 keeps its verdict, but a unit of such a study that runs once per polarity has
+  to be expanded again, in a revision that names each unit whose left-out rows now give an archive.
 A path whose copies all agree in size and CRC32 stays one file, and every payload and `selection_sha256` of a listing
 without a repeated path is what it was. Interactive unpacks each archive of such a unit into a folder of its own and
 records it in `archive_placements` (`same_name_in_several_archives`); the gate's INP-1 and SUM-1 then hold a file, and
