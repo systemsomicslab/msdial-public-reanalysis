@@ -495,8 +495,8 @@ def synthetic_record(path: Path, triage: dict, *, listing_rows: list[tuple[str, 
 
 def curated_world(root: Path, units: dict[str, dict], *, groups: dict | None = None) -> campaign_fakes.World:
     """A World whose approved manifest plans `units` (unit key: {catalog, child, workspace, folder, record, handoff_sha256})
-    from triage files (`planned`, a function of the manifest's unit, gives it further fields). Each triage is made from the handoff the fake Catalog writes for its unit (its sha256, unless
-    handoff_sha256 names another), keeps two rows, and is ready; `record` writes its decision record with an archive
+    from triage files (`planned`, a function of the manifest's unit, gives it further fields). Each triage is made from
+    the handoff the fake Catalog writes for its unit (its sha256, unless handoff_sha256 names another), keeps two rows, and is ready; `record` writes its decision record with an archive
     listing beside it, as the framework does. The planned selection_sha256 is msdial-selection-canonical.v1 over the
     listing the record binds, as the plan computes it."""
     folder = root / "triage" / "ACC1"

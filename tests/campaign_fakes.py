@@ -1567,12 +1567,13 @@ class World:
         first = {group: unit_ids.index(members[0]) for group, members in (download_groups or {}).items()}
         self.unit_objects: dict[str, list[str]] = {
             unit: [f"https://repository.example/download/{group}.tar"] for unit, group in grouped.items()}
-        planned = {str(item.get("unit_key")): item.get("approved_class_digest") for item in (manifest or {}).get("units") or []}
+        planned = {str(item.get("unit_key")): item["approved_class_digest"] for item in (manifest or {}).get("units") or []
+                   if item.get("class_from_selection")}
         self.units = [
             {"unit_key": unit, "catalog_unit_id": (catalog_units or {}).get(unit, unit), "repository": "metabolights",
              "accession": f"MTBLS{first.get(grouped.get(unit, ''), index) + 9000}",
              "order_index": index, "download_group_id": grouped.get(unit, f"group-{index}"),
-             # The manifest's own digest where it plans one (a Class the campaign derives), else the fake Catalog's.
+             # The manifest's own digest where the campaign derives the Class, else the fake Catalog's.
              "approved_class_digest": planned.get(unit) or self.class_digest((catalog_units or {}).get(unit, unit)),
              "class_kind": "abstention", "known_bytes": known_bytes, "size_known": int(size_known), "has_archive": 0,
              "instrument": "Agilent 6545 Q-TOF", "ion_mode": "Positive"}
