@@ -233,6 +233,8 @@ NOT_REPLANNED = frozenset({"done", "split_done", "downloading", "diagnosing", "r
 # invalidated_after_done (WS0 decision B): a unit that ran and a later cross-unit check refused; its outputs are kept, so
 # it is planned again only by a person's reopen, as a done unit is.
 REOPENABLE = frozenset({"done", "split_done", "invalidated_after_done"})
+# A child of a triaged unit (<unit_id>-<child_key>, a polarity-split child included) is reopened by its own key, alone:
+# its siblings are planned as they would be without it (reopened_children, 2026-12-28).
 # Planning from triage files (plan --triage-dir) leaves a unit out for these too (curated.EXCLUSION_REASONS).
 TRIAGE_EXCLUSION_REASONS = curated.EXCLUSION_REASONS
 # plan --download-only-held (the author's decision of 2026-11-19), as the manifest and the summary state it.
@@ -504,6 +506,22 @@ def workspace_exclusion(
     if made_by not in (replan or {}):
         return "campaign_workspace", f"made by campaign {made_by}"
     return "campaign_workspace", f"made by campaign {made_by}, where the unit is {state or 'unknown'}"
+
+
+def reopened_children(reopen: Mapping[str, Any] | None, unit_ids: Iterable[str]) -> tuple[dict[str, str], list[str]]:
+    """({child key: its Catalog unit id}, [keys no selected unit explains]) for the --reopen keys that are no selected
+    unit themselves. A child's key is its unit's id, '-' and the child's own key; the longest unit id that fits is its
+    unit. Whether the unit's triage makes that child is known only once it is planned (build_manifest)."""
+    ids = {str(item) for item in unit_ids}
+    children: dict[str, str] = {}
+    unknown: list[str] = []
+    for key in sorted(set(reopen or {}) - ids):
+        fits = [item for item in ids if key.startswith(item + "-") and len(key) > len(item) + 1]
+        if fits:
+            children[key] = max(fits, key=len)
+        else:
+            unknown.append(key)
+    return children, unknown
 
 
 # ---- ion mobility (option A, 2026-10-03) ------------------------------------------------------------------
@@ -2257,9 +2275,9 @@ def build_manifest(
     held: dict[str, dict[str, Any]] = {}
     if triage_dir is not None:
         remaining, triaged, triage_record = _plan_from_triage(
-            Path(triage_dir), remaining, decisions, excluded, say,
+            Path(triage_dir), remaining, decisions, excluded, say, analysis_purpose=analysis_purpose,
             held=held if download_only_held else None, reopen=reopen, split_dir=polarity_split_dir)
-    unknown_reopen = sorted(set(reopen or {}) - {unit["unit_id"] for unit in selected})
+    child_reopen, unknown_reopen = reopened_children(reopen, (unit["unit_id"] for unit in selected))
     if unknown_reopen:
         raise PlanError(f"--reopen names units this plan does not select: {', '.join(unknown_reopen[:10])}.")
     download = catalog.download_plan([unit["unit_id"] for unit in remaining])
@@ -2332,6 +2350,13 @@ def build_manifest(
                                         workspace_root=workspace_root, exclusions=excluded)
     for order_index, unit in enumerate(units):
         unit["order_index"] = order_index
+    planned_keys = {str(unit.get("unit_key", unit["unit_id"])) for unit in units}
+    # A child is planned, or left out with the reason (its own, or its whole unit's); one that is neither is a child this
+    # plan's triage does not make, and nothing would run in its place without a word.
+    no_child = [key for key, parent in child_reopen.items() if key not in planned_keys and not any(
+        item.get("unit_key") == key or (item["unit_id"] == parent and not item.get("unit_key")) for item in excluded)]
+    if no_child:
+        raise PlanError(f"--reopen names children the triage of their unit does not make: {', '.join(no_child[:10])}.")
     used_groups = []
     for group in group_order:
         item = groups[group]
@@ -2423,34 +2448,43 @@ def build_manifest(
         # The triage the units were planned from: the directory, the validator and each accession's verdict.
         **({"triage": triage_record} if triage_record is not None else {}),
         # The done units planned again, each with its reason and evidence (plan --reopen).
-        **({"reopened": [{"unit_key": key, **dict(item)} for key, item in sorted((reopen or {}).items())]} if reopen else {}),
+        **({"reopened": [{"unit_key": key, **dict(item)} for key, item in sorted((reopen or {}).items())
+                         if key in planned_keys | included_ids]} if reopen else {}),
     }
 
 
 def _plan_from_triage(
     triage_dir: Path, remaining: list[dict[str, Any]], decisions: Mapping[str, Mapping[str, Any]],
-    excluded: list[dict[str, Any]], say: Callable[[str], None], *, held: dict[str, dict[str, Any]] | None = None,
+    excluded: list[dict[str, Any]], say: Callable[[str], None], *, analysis_purpose: str,
+    held: dict[str, dict[str, Any]] | None = None,
     reopen: Mapping[str, Mapping[str, Any]] | None = None, split_dir: Path | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]], dict[str, Any]]:
     """The units that pass their triage, the campaign unit entries of each, and the manifest's triage record.
 
     Each accession's set is judged once by scripts/validate-triage.py; a unit is planned only where its accession
     passes, every kept row names an archive member, and its approved Class keeps its contrast once cut to the kept
-    rows. Everything else is excluded with its reason and the validator's own words.
+    rows. Everything else is excluded with its reason and the validator's own words. An entry that keeps no sample of
+    the approved Class at all has nothing left to compare: it is planned with every file in the one Class All
+    (curated.keeps_no_declared_class, _curated_units), while a contrast that loses one side and keeps another still
+    leaves the unit out.
 
     With `held` (plan --download-only-held), a unit left out as triage_missing or triage_not_pass is planned all the
     same, download-only: its download_only block goes into `held` by unit id (curated.download_only_record). A unit
-    --reopen names is never download-only, since it would download into the workspace of the run it replaces.
+    --reopen names, or whose child it names, is never download-only, since it would download into the workspace of the
+    run it replaces, or run nothing where a run was asked for.
 
     With `split_dir` (plan --polarity-split), a unit of an accession that does not pass whose own payload the decision
     of 2026-11-19 splits (curated.polarity_split_refusal) has its two children written under <split_dir>\\handoffs\\
     and validated in place of the parent, one validator run per polarity and accession; each child that passes for its
     unit is an entry. A unit whose children do not both pass falls back to download-only or exclusion, as before, with
-    the children's findings in the detail. A unit --reopen names is never split."""
+    the children's findings in the detail. A unit --reopen names is never split; one whose child it names is, since
+    that is how the child is made."""
+    reopened_units = set(reopen or {}) | set(
+        reopened_children(reopen, (str(unit["unit_id"]) for unit in remaining))[0].values())
 
     def download_only(unit: Mapping[str, Any], folder: Path, reason: str, detail: str,
                       validation: Mapping[str, Any] | None) -> bool:
-        if held is None or str(unit["unit_id"]) in (reopen or {}):
+        if held is None or str(unit["unit_id"]) in reopened_units:
             return False
         record = curated.download_only_record(accession_dir=folder, triage_root=triage_dir, unit_id=str(unit["unit_id"]),
                                               reason=reason, detail=detail, validation=validation)
@@ -2563,7 +2597,11 @@ def _plan_from_triage(
         lost = []
         for entry in entries:
             entry["class_on_triaged_rows"] = curated.class_on_rows(decisions[unit["unit_id"]], entry["triage"], entry["child"])
-            if entry["class_on_triaged_rows"].get("evaluated") and not entry["class_on_triaged_rows"]["contrast_intact"]:
+            if curated.keeps_no_declared_class(entry["class_on_triaged_rows"]):
+                entry[curated.CLASS_FROM_SELECTION] = curated.class_from_selection(
+                    unit_id=str(unit["unit_id"]), purpose=analysis_purpose, decision=decisions[unit["unit_id"]],
+                    on_rows=entry["class_on_triaged_rows"], selection=entry["curated_selection"])
+            elif entry["class_on_triaged_rows"].get("evaluated") and not entry["class_on_triaged_rows"]["contrast_intact"]:
                 lost.append(f"{entry['curated_selection']['child_key'] or unit['unit_id']} loses "
                             f"{', '.join(entry['class_on_triaged_rows']['lost_classes'])}")
         if lost:
@@ -2594,14 +2632,19 @@ def _curated_units(
 ) -> list[dict[str, Any]]:
     """The campaign units one triaged Catalog unit becomes: itself, or one per child (<unit_id>-<child_key>), each
     with its curated_selection, its Class cut to the kept rows, and its workspace's name. A reopened unit's workspace
-    is <unit_key>@<campaign_id>, so the outputs of the run it replaces stay as they are."""
+    is <unit_key>@<campaign_id>, so the outputs of the run it replaces stay as they are. --reopen names the unit, and
+    every child of it is planned again, or one child by its own key, and only that one is; the others are planned or left
+    out as they would be without it. A child reopened by its own key is left out all the same while a campaign has a job
+    running for it, or where its workspace was made by a campaign --replan-from does not name."""
     out = []
-    reopened = (reopen or {}).get(str(unit["unit_id"]))
     for entry in entries:
         child = entry["child"]
         split = entry["curated_selection"].get("polarity_split")
         key = (curated.polarity_split_key(str(unit["unit_id"]), split["ion_mode"]) if split
                else str(unit["unit_id"]) if child is None else f"{unit['unit_id']}-{child['child_key']}")
+        whole = (reopen or {}).get(str(unit["unit_id"]))
+        alone = (reopen or {}).get(key) if key != str(unit["unit_id"]) else None
+        reopened = alone or whole
         prior = None
         if key != str(unit["unit_id"]) and workspace_root is not None:
             own = workspace_root / str(unit["repository"]) / str(unit["accession"]) / key
@@ -2611,10 +2654,13 @@ def _curated_units(
                               if states.get(key) in NOT_REPLANNED), None)
             prior_state = (replan or {}).get(prior or "", {}).get(key)
             foreign = prior and (prior not in (replan or {}) or prior_state is None)
-            if (completed or foreign) and not reopened:
+            busy = next(((campaign, states[key]) for campaign, states in (replan or {}).items()
+                         if states.get(key) in NOT_REPLANNED - REOPENABLE), None)
+            left_out = (busy or foreign) if alone else (completed or foreign) and not whole
+            if left_out:
                 if exclusions is None:
                     raise PlanError(f"Child {key} cannot be skipped without an exclusions collector.")
-                campaign, state = completed or (prior, prior_state)
+                campaign, state = (busy if alone else completed) or (prior, prior_state)
                 detail = (f"Child {key} was made by campaign {campaign}, where the unit is {state}"
                           if state is not None else f"Child {key} was made by campaign {campaign}")
                 exclusions.append({**_exclusion(unit, ["campaign_workspace"],
@@ -2637,6 +2683,11 @@ def _curated_units(
                             "workspace_unit_key; choose another campaign id (or child key).")
         item["curated_selection"] = dict(entry["curated_selection"])
         item["class_on_triaged_rows"] = dict(entry["class_on_triaged_rows"])
+        from_selection = entry.get(curated.CLASS_FROM_SELECTION)
+        if from_selection is not None:
+            # The approved Class of this unit is the campaign's own abstention, not the Catalog's proposal.
+            item.update(approved_class_digest=from_selection["proposal_id"], class_kind=from_selection["kind"],
+                        class_fields=[], **{curated.CLASS_FROM_SELECTION: dict(from_selection)})
         if child is not None:
             item["ion_mode"] = str(child.get("ion_mode") or "").capitalize() or item["ion_mode"]
             if person_separation.FIELD not in item:
@@ -2654,7 +2705,7 @@ def _curated_units(
                                       **({"partner_unit_id": split["partner_unit_id"]} if own else {})}
         if reopened:
             origin = item.get("replanned_from") or parent_origin
-            prior = origin.get("campaign_id")
+            prior = origin.get("campaign_id") or (completed[0] if alone and completed else None)
             item["reopened_from"] = {"campaign_id": prior,
                                      "state": (replan or {}).get(prior or "", {}).get(key, origin.get("state")),
                                      **dict(reopened)}
@@ -3080,6 +3131,10 @@ def decision_events(manifest: Mapping[str, Any], digest: str, approval: Mapping[
             "report_sha256": (chosen.get("validator") or {}).get("report_sha256"),
             "review_log_head_sha256": chosen.get("review_log_head_sha256"),
             "class_on_triaged_rows": unit.get("class_on_triaged_rows"),
+            # The runner reads this Class from this event, never again from the manifest file
+            # (machine.Runner._class_from_selection).
+            **({curated.CLASS_FROM_SELECTION: dict(unit[curated.CLASS_FROM_SELECTION])}
+               if isinstance(unit.get(curated.CLASS_FROM_SELECTION), Mapping) else {}),
         }, key))
     for unit in manifest.get("units") or []:
         block = unit.get("download_only")
@@ -3118,7 +3173,8 @@ def decision_events(manifest: Mapping[str, Any], digest: str, approval: Mapping[
             "standing": curated.ACCEPTED_DECISION, **{name: item.get(name) for name in ("reason_code", "evidence_sha256")},
             "evidence": Path(str(item.get("evidence_path") or "")).name,
             "workspaces": sorted(str(unit.get("workspace_name")) for unit in manifest.get("units") or []
-                                 if unit["unit_id"] == item.get("unit_key") and unit.get("workspace_name")),
+                                 if item.get("unit_key") in (unit["unit_id"], unit.get("unit_key"))
+                                 and unit.get("workspace_name")),
         }, str(item.get("unit_key"))))
     if events:
         events.append(("manifest_approved", {
@@ -3384,6 +3440,7 @@ def curated_selection_text(manifest: Mapping[str, Any]) -> list[str]:
             members = ", ".join(f"{reason} {count}" for reason, count in (chosen.get("members_excluded_by_reason") or {}).items()
                                 if reason in ("ms1_only_no_msms", "no_sample_metadata", "other", "out_of_scope"))
             cut = unit.get("class_on_triaged_rows") or {}
+            alone = unit.get(curated.CLASS_FROM_SELECTION)
             lines.append(
                 f"    {unit.get('unit_key', unit['unit_id'])} ({unit['accession']}): kept {chosen.get('rows_kept')} rows"
                 + (f" + {chosen['members_added']} members" if chosen.get("members_added") else "")
@@ -3392,8 +3449,12 @@ def curated_selection_text(manifest: Mapping[str, Any]) -> list[str]:
                 + f"; {chosen.get('ion_mode')} {chosen.get('acquisition_mode')}"
                 + (f"; flags {', '.join(chosen['flags'])}" if chosen.get("flags") else "")
                 + (f"; Class after the cut {cut.get('counts_after')}" if cut.get("evaluated") else "")
-                + (f"; LOST CLASSES {', '.join(cut['lost_classes'])}" if cut.get("lost_classes") else "")
+                + (f"; LOST CLASSES {', '.join(cut['lost_classes'])}" if cut.get("lost_classes") and not alone else "")
                 + f"; selection {str(chosen.get('selection_sha256'))[:12]}")
+            if isinstance(alone, Mapping):
+                lines.append(f"      NO DECLARED SAMPLE LEFT, NO CONTRAST: {alone.get('statement')}. The Catalog's Class "
+                             f"{(alone.get('catalog_class') or {}).get('proposal_id')} is not saved or changed; approving "
+                             f"this digest approves the one Class {alone.get('class_label')} for this unit")
     for item in reopened:
         lines.append(f"  REOPENED {item.get('unit_key')}: a done unit planned again ({item.get('reason_code')}, evidence "
                      f"{Path(str(item.get('evidence_path') or '')).name} sha256 {str(item.get('evidence_sha256'))[:12]}), into "
