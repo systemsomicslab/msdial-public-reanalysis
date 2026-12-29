@@ -626,16 +626,27 @@ Runs of kept rows and added members (2026-12-28). A curated selection may hold
 archive files no Catalog row names (pooled QC, blanks, MS/MS runs). Interactive
 0.5.90 runs them beside the kept rows; earlier versions recorded them and never
 read them, and every count of the gate agreed, because the declared inputs were
-the admitted files. INP-1 now compares the kept rows and admitted members with
-the files the accepted selection names (the triage the run names, by its
-sha256) and WARNs, naming the files and the version, where they differ. CLS-2
-joins an approved sample to its file where the id is the file's name as R's
-`make.names` writes it (`7-std` as `X7.std`), only for what every other rule
-left over on both sides and only one to one within the run, and its detail says
-so. CLS-3 passes a campaign's own abstention
-(`no_declared_class_in_selection`) where the run's selection and the recorded
-counts bear it out, and FAILs it otherwise. ORD-1 WARNs where an order is
+the admitted files. INP-1 now holds three records of the run to the files the
+accepted selection names (the triage the run names, by its sha256): the admitted
+rows and members, the declared inputs, and the files the lease read or excluded.
+Files an Interactive before 0.5.90 left out are a WARN that names them. It FAILs
+where 0.5.90 or later lacks one (it admits every file or refuses the unit),
+where the run reads a file the selection does not name, and where the three
+records disagree. Where the triage cannot be read, the detail says what was
+compared in its place.
+
+Where the lineage names no sample, CLS-2 joins a row by the declared inputs before
+it does by a name: the row's file, or the mzXML it was converted from, is the file
+declared for the sample. Only where nothing is declared for the sample or the file does it join by
+the file's name as R's `make.names` writes it (`7-std` as `X7.std`), one to one
+within the run. Its detail names the pairs. CLS-3 passes a campaign's own
+abstention (`no_declared_class_in_selection`) where the run's selection and the
+recorded counts bear it out: a declared Class was set aside, none is kept, and
+every kept row is counted. It FAILs otherwise. ORD-1 WARNs where an order is
 declared for some of the files only.
+
+The plan needs Interactive 0.5.90 for a unit that adds members beside its rows or
+keeps no declared sample; `approve` refuses an earlier one.
 
 The user's decision of 2026-11-04 adds a second rule,
 `wiff_first_for_dda_2026_11_04` (Interactive 0.5.58). The verification campaigns

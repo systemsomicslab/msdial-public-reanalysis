@@ -107,8 +107,9 @@ class Run(beside._Beside):
             unit_id=beside.UNIT, purpose="annotation", decision={"proposal_id": "class-1", "selected_fields": ["Group"]},
             on_rows={"counts_before": {label: labels.count(label) for label in labels},
                      "counts_after": {label: kept.count(label) for label in kept}},
-            selection={"selection_sha256": curated.selection_sha256(made._triage("", beside.UNIT, list(rows), keep, added=items)),
-                       "rows_kept": len(keep), "members_added": len(added)})
+            selection={"selection_sha256": curated.selection_sha256(made._triage("", beside.UNIT, list(rows), keep, added=items))},
+            files={"rows_by_role": {"qc": len(keep)}, "members_by_role": {role: list(added.values()).count(role) for role in added.values()},
+                   "rows_unknown_to_the_class": 0, "members_of_declared_samples": 0})
         return curated.selection_class_proposal(
             block, unit_id=beside.UNIT, purpose="annotation", sample_ids=stems,
             ratification={"approval_id": "a", "manifest_digest": "sha256:" + "0" * 64, "campaign_id": "made-up"},

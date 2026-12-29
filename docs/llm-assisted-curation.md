@@ -81,7 +81,11 @@ and the Class binds through its own ratification and the class digest (section 2
 
 **A selection that keeps no declared sample (2026-12-28).** The approved Class names Catalog samples. Where the
 triage keeps no row that carries one of its Classes (a QC's or a blank's label is none), there is nothing left to
-compare, and the plan runs the unit as an abstention: every file in the one Class `All`, no contrast. The Catalog
+compare, and the plan runs the unit as an abstention: every file in the one Class `All`, no contrast. This holds only
+where no kept file may be a declared sample's under another name. The unit is left out as before
+(`class_contrast_lost_after_triage`, with the counts in the detail) where it keeps a row the approved Class does not
+name, a row or an added member of role `sample` or of no known role (a control group may be labelled `Solvent` or
+`Pool`), or an added member that the `raw_file` of a declared sample's row names. The Catalog
 cannot save this (it refuses an abstention where a declared factor defines a Class), so the decision is the
 campaign's own. The manifest unit carries it as `class_from_selection` (kind `abstention`, reason
 `no_declared_class_in_selection`, the Catalog's Class it sets aside with its counts, and the sentence the plan prints
@@ -89,12 +93,13 @@ for the person), and its `approved_class_digest` is a digest of the Catalog prop
 derives it again, stops on `class_digest_changed` where either changed, saves nothing in the Catalog, and writes the
 ratified record into `handoffs\<unit_key>\handoff.json` only; `handoff.original.json` keeps the Catalog's bytes. A
 contrast that loses one side while another stays is still left out (`class_contrast_lost_after_triage`). The gate's
-CLS-3 passes the record only where the run's own selection and the counts bear it out.
+CLS-3 passes the record only where the run's own selection and the counts bear it out, every kept row counted.
 
 `<unit_key>` is the campaign's unit key: the Catalog unit id, or `<unit_id>-<child_key>` for a child. The
 unit's workspace folder is its key, or `<unit_key>@<campaign_id>` for a reopened unit (`workspace_name` in the
 manifest), so a reopened run never writes into the earlier run's folder. `--reopen` takes the key of a unit, or of one
-child: then that child alone is planned again and its siblings are planned, or left out, as they would be without it. The copies are checked against the
+child: then that child alone is planned again and its siblings are planned, or left out, as they would be without it
+(docs/child-replan-safety.md says when a key is left out all the same). The copies are checked against the
 manifest's sha256 at the handoff step. The record copy is not what Interactive reads: its `inputs[]` resolve
 only beside the original record, so the runner passes the original as `decision_record_path` (section 2.5).
 
@@ -889,8 +894,8 @@ original approval. A third party's `inputs` row is therefore not evaluable as a 
 The selection is the triage's decision: every file the payload keeps, its `rows[]` and its
 `added_members[]`, whether or not a given Interactive version admits added members (0.5.69 records them
 under `added_members_not_admitted`; 0.5.90 runs them beside the kept rows; what was analysed is fixed by
-`analysis_csv.canonical_sha256`). The gate's INP-1 warns, naming the files, where a run was made of fewer files than its
-selection names. The
+`analysis_csv.canonical_sha256`). The gate's INP-1 names the files where a run was not made of the files its selection
+names: a warning for added members an Interactive before 0.5.90 left out, else a failure. The
 definition is normative. Every implementation gives the same value for the same unit:
 - **Interactive** (0.5.69) implements it in `msdial_app.curated_selection`, which exposes
   `selection_canonical` (alias `selection_entries`), `selection_sha256`, `parse_archive_listing` and

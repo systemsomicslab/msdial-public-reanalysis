@@ -89,6 +89,20 @@ class Selected:
                       "analytical_order": str(index + 1)}
                      for index, (path, stem) in enumerate(zip(inputs, stems))]
 
+    def lineage(self, *, converted: bool = False) -> "Selected":
+        """The lease's record of each input, naming no sample; `converted`, an mzML made of the file declared."""
+        root = self.root / "raw"
+        rows = []
+        for index, item in enumerate(self.manifest["input_candidates"]):
+            path = Path(item)
+            if converted:
+                path = path.with_suffix(".mzML")
+                self.manifest["input_candidates"][index] = self.rows[index]["file_path"] = str(path)
+            rows.append({"path": str(path), "sample_id": "", "file_name": path.stem,
+                         **({"source": {"conversion": {"source_path": item}}} if converted else {})})
+        self.manifest.update(input_directory=str(root), input_lineage={"rows": rows, "excluded": []})
+        return self
+
     def check(self, function, *arguments):
         report = verifier.Report(self.root)
         function(report, self.manifest, "", *arguments)
@@ -146,29 +160,99 @@ class TheRunIsTheWholeSelectionTests(_Folder):
         self.assertEqual(verifier.WARN, check.status, check.detail)
         self.assertEqual(["ms2/Pool_1.mzML"], check.evidence["accepted_selection"]["left_out"])
 
-    def test_without_its_triage_a_unit_is_told_from_its_own_record_and_a_child_is_not_compared(self) -> None:
+    def test_a_named_file_that_is_no_input_fails_a_run_of_an_interactive_that_reads_added_members(self) -> None:
+        # From 0.5.90 every kept row and added member is admitted or the whole unit is refused, so a run without one is
+        # not the run that was approved; an earlier version left them out by design, and is warned about.
+        for version, status in (("0.5.90", verifier.FAIL), ("0.6.0", verifier.FAIL), ("0.5.89", verifier.WARN), ("", verifier.WARN)):
+            with self.subTest(version=version):
+                check = self.unit(ROWS, ADDED).leave_out("ms2/Pool_1.mzML", version=version).inp1()
+                self.assertEqual(status, check.status, check.detail)
+                self.assertEqual(["ms2/Pool_1.mzML"], check.evidence["accepted_selection"]["left_out"])
+
+    def test_without_its_triage_a_unit_is_told_from_its_own_record_and_says_so(self) -> None:
         lost = self.unit(ROWS, ADDED).leave_out(*ADDED)
         lost.triage_path.write_text("{}", encoding="utf-8")        # another file than the one the run names
         self.assertEqual(verifier.WARN, lost.inp1().status, lost.inp1().detail)
         whole = self.unit(ROWS, ADDED)
+        whole.triage_path.write_text("{}", encoding="utf-8")
+        self.assertIn("has another sha256 than the run names", whole.inp1().detail)
         whole.triage_path.unlink()
-        self.assertEqual(verifier.PASS, whole.inp1().status, whole.inp1().detail)
+        check = whole.inp1()
+        self.assertEqual(verifier.PASS, check.status, check.detail)
+        for said in ("the triage the run names is not there", "compared with the run's own record of the selection",
+                     "a Catalog row lost from that record would not show"):
+            self.assertIn(said, check.detail)
+        self.assertIn("not there", check.evidence["accepted_selection"]["not_compared"])
 
         child = self.unit(ROWS, ADDED, children={"pos": [*ROWS, *ADDED]}, child="pos").leave_out(*ADDED)
         child.triage_path.unlink()
         check = child.inp1()
         self.assertEqual(verifier.PASS, check.status, check.detail)
-        self.assertIn("was not compared: the triage the run names cannot be read", check.detail)
+        self.assertIn("the triage the run names is not there", check.detail)
+        self.assertIn("a child's siblings' members are recorded beside its own", check.detail)
         self.assertIn("not_compared", check.evidence["accepted_selection"])
 
-    def test_an_input_the_selection_does_not_name_is_named(self) -> None:
+    def test_an_input_the_selection_does_not_name_fails(self) -> None:
+        for version in ("0.5.90", "0.5.87"):
+            unit = self.unit(ROWS, ADDED)
+            unit.block["added_members_admitted"].append(_member("ms2/Other.mzML", "other"))
+            unit.block["applied_by"]["msdial_interactive_version"] = version
+            unit.build()
+            check = unit.inp1()
+
+            self.assertEqual(verifier.FAIL, check.status, check.detail)
+            self.assertEqual(["ms2/Other.mzML"], check.evidence["accepted_selection"]["not_named"])
+
+    def test_the_declared_inputs_are_compared_and_not_the_record_of_them_alone(self) -> None:
+        # Pool_1 lost after the selection was recorded: every count agrees, and the record still says it was admitted.
         unit = self.unit(ROWS, ADDED)
-        unit.block["added_members_admitted"].append(_member("ms2/Other.mzML", "other"))
-        unit.build()
+        project = unit.manifest["project"]
+        project["analysis_inputs"] = [item for item in project["analysis_inputs"] if "Pool_1" not in item["path"]]
+        project["analysis_input_count"] = len(project["analysis_inputs"])
+        unit.manifest["input_candidates"] = [item for item in unit.manifest["input_candidates"] if "Pool_1" not in item]
+        unit.rows = [row for row in unit.rows if row["file_name"] != "Pool_1"]
         check = unit.inp1()
 
-        self.assertEqual(verifier.WARN, check.status, check.detail)
-        self.assertEqual(["ms2/Other.mzML"], check.evidence["accepted_selection"]["not_named"])
+        self.assertEqual(verifier.FAIL, check.status, check.detail)
+        self.assertEqual(["ms2/Pool_1.mzML"], check.evidence["accepted_selection"]["admitted_and_not_declared"])
+
+    def test_a_leftover_of_the_archive_run_in_place_of_a_named_file_fails(self) -> None:
+        unit = self.unit(ROWS, ADDED).lineage()
+        self.assertEqual(verifier.PASS, unit.inp1().status, unit.inp1().detail)
+        for item in (unit.manifest["input_lineage"]["rows"][2], unit.rows[2]):
+            key = "path" if "path" in item else "file_path"
+            item[key] = item[key].replace("Pool_1", "Other_1")
+        unit.manifest["input_candidates"][2] = unit.manifest["input_lineage"]["rows"][2]["path"]
+        check = unit.inp1()
+
+        self.assertEqual(verifier.FAIL, check.status, check.detail)
+        self.assertEqual(["ms2/Other_1.mzML"], check.evidence["accepted_selection"]["not_named"])
+        self.assertEqual(["ms2/Pool_1.mzML"], check.evidence["accepted_selection"]["not_found"])
+
+    def test_a_converted_input_is_the_file_it_was_read_from(self) -> None:
+        unit = self.unit(["data/S1.mzXML", "data/S2.mzXML"], {"ms2/Pool_1.mzXML": "qc"}).lineage(converted=True)
+        self.assertEqual(verifier.PASS, unit.inp1().status, unit.inp1().detail)
+
+    def test_an_input_the_lease_excluded_is_found(self) -> None:
+        unit = self.unit(ROWS, ADDED).lineage()
+        gone = unit.manifest["input_lineage"]["rows"].pop(2)
+        unit.manifest["input_candidates"].remove(gone["path"])
+        unit.rows = [row for row in unit.rows if row["file_name"] != "Pool_1"]
+        unit.manifest["excluded_input_candidates"] = [{"path": gone["path"], "reason": "unsupported_mzml_encoding"}]
+        check = unit.inp1()
+
+        self.assertEqual(verifier.PASS, check.status, check.detail)
+
+    def test_a_file_the_lease_excluded_is_not_called_an_input_the_selection_does_not_name(self) -> None:
+        unit = self.unit(ROWS, ADDED).lineage()
+        beside = str(Path(unit.manifest["input_directory"]) / "ms2" / "Other_1.mzML")
+        unit.manifest["excluded_input_candidates"] = [{"path": beside, "reason": "unsupported_mzml_encoding"}]
+        check = unit.inp1()
+
+        # The count of the declared inputs still fails it: the lease met a file nobody declared. The run did not read it.
+        self.assertEqual(verifier.FAIL, check.status, check.detail)
+        self.assertIn("excluded 1 itself", check.detail)
+        self.assertNotIn("THE RUN IS NOT THE WHOLE ACCEPTED SELECTION", check.detail)
 
     def test_a_failure_still_fails_and_says_both(self) -> None:
         unit = self.unit(ROWS, ADDED).leave_out(*ADDED)
@@ -254,6 +338,61 @@ class NamesMadeByRTests(_Folder):
         self.assertEqual({"X7.std.raw": "7-std"},
                          verifier._joined_by_made_names({}, rows, samples, samples, {"S1", "7-std"}))
 
+    def declared(self, unit: Selected, files: dict[str, str]) -> Selected:
+        """The Catalog's declaration of each sample's file ({file name: sample id}), as the lease records it."""
+        for item in unit.manifest["project"]["analysis_inputs"]:
+            item.update(sample_id=files.get(Path(item["path"]).name, ""), kind="file", requires_conversion=True)
+        return unit.lineage(converted=True)
+
+    def test_a_file_the_declaration_does_not_name_for_the_sample_is_not_the_samples(self) -> None:
+        # The sample X6.mix.mzXML is declared as data/6.mix.mzXML, and the run reads data/6-mix.mzXML of the same archive:
+        # make.names writes both X6.mix.
+        unit = self.named(["6.mix.mzXML", "S1.mzXML"], {"6.mix.mzXML": "X6.mix.mzXML"})
+        self.declared(unit, {"6.mix.mzXML": "X6.mix.mzXML", "S1.mzXML": "S1"})
+        self.assertEqual(verifier.PASS, unit.cls2().status, unit.cls2().detail)
+        row = unit.manifest["input_lineage"]["rows"][0]
+        wrong = json.loads(json.dumps(row).replace("6.mix", "6-mix"))
+        unit.manifest["input_lineage"]["rows"][0] = wrong
+        unit.manifest["input_candidates"][0] = wrong["path"]
+        unit.rows[0].update(file_path=wrong["path"], file_name="6-mix")
+        check = unit.cls2()
+
+        self.assertEqual(verifier.FAIL, check.status, check.detail)
+        self.assertNotIn("make.names", check.detail)
+
+    def test_a_sample_is_joined_to_the_file_declared_for_it_whatever_its_name(self) -> None:
+        unit = self.named(["7-std.mzXML", "S1.mzXML"], {"7-std.mzXML": "Patient A"})
+        self.declared(unit, {"7-std.mzXML": "Patient A", "S1.mzXML": "S1"})
+        check = unit.cls2()
+
+        self.assertEqual(verifier.PASS, check.status, check.detail)
+        self.assertEqual({"Patient A": "7-std"}, check.evidence["joined_through_declared_file"])
+        self.assertIn("1 sample(s) were joined to the file declared for them", check.detail)
+        unit.rows[0]["class_id"] = "Treated"
+        self.assertEqual(verifier.FAIL, unit.cls2().status, unit.cls2().detail)
+
+    def test_a_raw_file_two_rows_name_is_the_one_samples_it_is_declared_for(self) -> None:
+        # The submitter's table names B_1 for Control_3 and for Control_4, and the accepted selection declares B_2 for the
+        # second (two finished runs): a name joins B_1 to both and leaves B_2 as a row nobody approved.
+        unit = self.named(["B_1.mzXML", "B_2.mzXML"], {"B_1.mzXML": "Control_3", "B_2.mzXML": "Control_4"})
+        self.declared(unit, {"B_1.mzXML": "Control_3", "B_2.mzXML": "Control_4"})
+        for row in unit.manifest["project"]["sample_metadata"]:
+            row["raw_file"] = "B_1.mzxml"
+        check = unit.cls2()
+
+        self.assertEqual(verifier.PASS, check.status, check.detail)
+        self.assertEqual({"Control_4": "B_2"}, check.evidence["joined_through_declared_file"])
+        unit.rows[1]["class_id"] = "Treated"
+        self.assertEqual(verifier.FAIL, unit.cls2().status, unit.cls2().detail)
+
+    def test_one_file_declared_for_two_samples_joins_neither(self) -> None:
+        unit = self.named(["7-std.mzXML", "S1.mzXML"], {"7-std.mzXML": "Patient A"})
+        self.declared(unit, {"7-std.mzXML": "Patient A", "S1.mzXML": "S1"})
+        project = unit.manifest["project"]
+        project["analysis_inputs"].append({**project["analysis_inputs"][0], "sample_id": "Patient B"})
+        project["class_proposal"]["assignments"].append({"sample_id": "Patient B", "class_label": "QC"})
+        self.assertEqual(verifier.FAIL, unit.cls2().status, unit.cls2().detail)
+
     def test_a_name_r_would_not_make_is_no_pair(self) -> None:
         unit = self.named(["7-std.mzXML", "S1.mzXML"], {"7-std.mzXML": "X7_std.mzXML"})
         self.assertEqual(verifier.FAIL, unit.cls2().status, unit.cls2().detail)
@@ -262,14 +401,17 @@ class NamesMadeByRTests(_Folder):
 class TheCampaignsOwnAbstentionTests(_Folder):
     """curated.class_from_selection: nothing declared is left to compare, so the plan decides the Class All."""
 
-    def decided(self, before: dict, after: dict, **change) -> Selected:
-        unit = self.unit([], ADDED)
+    def decided(self, before: dict, after: dict, *, rows: int | None = None, **change) -> Selected:
+        rows = sum(after.values()) if rows is None else rows
+        kept = [f"data/Q{index}.mzML" for index in range(rows)]
+        unit = self.unit(kept, ADDED)
         block = curated.class_from_selection(
             unit_id="unit", purpose="annotation", decision={"proposal_id": "class-1", "selected_fields": ["Group"]},
-            on_rows={"counts_before": before, "counts_after": after},
-            selection={"selection_sha256": unit.block["selection_sha256"], "rows_kept": sum(after.values()), "members_added": 2})
+            on_rows={"counts_before": before, "counts_after": after}, selection=unit.block,
+            files={"rows_by_role": {"qc": rows}, "members_by_role": {"blank": 1, "qc": 1}, "rows_unknown_to_the_class": 0,
+                   "members_of_declared_samples": 0})
         proposal = curated.selection_class_proposal(
-            block, unit_id="unit", purpose="annotation", sample_ids=["Pool_1", "Solvent_1"],
+            block, unit_id="unit", purpose="annotation", sample_ids=[*(Path(path).stem for path in kept), "Pool_1", "Solvent_1"],
             ratification={"approval_id": "a", "manifest_digest": "sha256:" + "0" * 64, "campaign_id": "made-up"},
             at="2026-12-29T00:00:00Z")
         unit.manifest["project"]["class_proposal"] = proposal
@@ -288,6 +430,33 @@ class TheCampaignsOwnAbstentionTests(_Folder):
 
         self.assertEqual(verifier.FAIL, check.status, check.detail)
         self.assertIn("the selection keeps sample(s) of the declared Class(es) B", check.detail)
+
+    def test_kept_rows_the_class_set_aside_does_not_count_fail(self) -> None:
+        # Four rows are kept and the record counts the Class of none: whose samples they are nobody compared.
+        check = self.decided({"A": 2, "B": 2}, {}, rows=4).cls3()
+
+        self.assertEqual(verifier.FAIL, check.status, check.detail)
+        self.assertIn("the selection keeps 4 row(s) and the record gives a Class to 0 of them (kept: ", check.detail)
+        said = self.decided({"A": 2, "B": 2, "QC": 1}, {"QC": 1})
+        said.manifest["project"]["class_proposal"]["contrast_definition"]["catalog_class"]["unassigned_kept_rows"] = 1
+        self.assertEqual(verifier.FAIL, said.cls3().status, said.cls3().detail)
+
+    def test_a_class_set_aside_that_names_no_declared_class_fails(self) -> None:
+        for before in ({}, {"QC": 3}):
+            check = self.decided(before, {}).cls3()
+            self.assertEqual(verifier.FAIL, check.status, check.detail)
+            self.assertIn("names no declared Class", check.detail)
+
+    def test_a_part_is_held_to_the_rows_of_the_unit_it_was_split_from(self) -> None:
+        # A part's own record holds its share of the kept rows; the counts are the whole unit's.
+        unit = self.decided({"A": 2, "B": 2, "QC": 3}, {"QC": 3})
+        whole = unit.root / "whole-manifest.json"
+        whole.write_text(json.dumps(unit.manifest), encoding="utf-8")
+        unit.manifest.update(split_from={"analysis_unit_id": "unit", "manifest_path": str(whole)}, raw_owned_by=str(whole))
+        block = copy.deepcopy(unit.block)
+        block["rows_kept"] = block["rows_kept"][:1]
+        unit.manifest["project"]["repository_metadata"]["curated_selection"] = block
+        self.assertEqual(verifier.PASS, unit.cls3().status, unit.cls3().detail)
 
     def test_a_decision_made_for_another_selection_fails(self) -> None:
         check = self.decided({"A": 2, "B": 2}, {}, selection_sha256="ab" * 32).cls3()
