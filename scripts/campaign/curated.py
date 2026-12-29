@@ -1009,7 +1009,7 @@ NO_CONTRAST_CLASS = "All"
 CLASS_PROPOSAL_MISSING = "class_proposal:missing"
 
 
-def _declared_classes(counts: Mapping[str, Any]) -> list[str]:
+def declared_classes(counts: Mapping[str, Any]) -> list[str]:
     """The labels of a Class count that name samples: neither a QC's nor a blank's."""
     return sorted(label for label, count in counts.items() if count and not _NON_SAMPLE_CLASS.match(label))
 
@@ -1018,8 +1018,8 @@ def keeps_no_declared_class(on_rows: Mapping[str, Any]) -> bool:
     """Whether a Class cut to the kept rows (class_on_rows) is a proposal with nothing left to compare at all: it named
     samples, and no kept row carries one of their Classes. One side lost while another stays is not this."""
     return bool(on_rows.get("evaluated") and on_rows.get("kind") == "proposal"
-                and _declared_classes(on_rows.get("counts_before") or {})
-                and not _declared_classes(on_rows.get("counts_after") or {}))
+                and declared_classes(on_rows.get("counts_before") or {})
+                and not declared_classes(on_rows.get("counts_after") or {}))
 
 
 def class_from_selection_id(*, unit_id: str, purpose: str, catalog_proposal_id: str, selection_sha256: str) -> str:
@@ -1037,7 +1037,7 @@ def class_from_selection(*, unit_id: str, purpose: str, decision: Mapping[str, A
     """What the manifest records of the Class of a unit whose selection keeps no declared sample
     (keeps_no_declared_class): the decision, what it rests on, and the sentence a person reads before approving it."""
     before = dict(on_rows.get("counts_before") or {})
-    declared = _declared_classes(before)
+    declared = declared_classes(before)
     kept = int(selection.get("rows_kept") or 0)
     added = int(selection.get("members_added") or 0)
     return {
