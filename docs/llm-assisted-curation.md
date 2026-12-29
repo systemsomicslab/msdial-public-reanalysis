@@ -768,7 +768,8 @@ in an earlier workspace is not carried into a reopened one.
 Every refusal is `retryable: false`. The codes are `curated_selection_invalid`, `_not_ready`,
 `_handoff_mismatch`, `_not_approved`, `_record_mismatch`, `_selection_mismatch`, `_child_unknown`,
 `_mixed_polarity`, `_member_unresolved`, `_empty` and `_class_contrast_lost` (each after the prefix
-`curated_selection`), and `triage_header_disagreement` (section 6).
+`curated_selection`), and `triage_header_disagreement` (section 6). From 0.5.88 the lease adds
+`curated_selection_content_mismatch`, after the download (section 6).
 
 **What Interactive records.** In `provenance\run-manifest.json`, under
 `project.repository_metadata.curated_selection` (`msdial-curated-selection.v1`), Interactive records:
@@ -1408,6 +1409,12 @@ deposit after the rest of the release is added beside the bundle.
     the handoff again and checks its Class again.
   - **A `selection_sha256` that differs between the plan and Interactive** is refused by Interactive before
     download, or held by the runner after it (`curated_selection_selection_mismatch`).
+  - **A kept member of the download that is not the file its listing was approved with** is refused by Interactive
+    0.5.88 as the archives are expanded (`curated_selection_content_mismatch`). The unit ends `failed` and is not
+    retried, and the campaign does not delete its raw data: the unit has to be triaged again, from the files just
+    downloaded. They are held (`raw_disposition: held`), in the unit's raw tree and in the download store, until an
+    operator's `release-held --unit KEY`. Neither the runner's recheck of held raw data nor a retry that stops before
+    its download deletes them. `status` gives the reason under `raw_held.for_a_person` and in the unit's warnings.
 - **Gate refusal** (rules P, C, S, D). The units of one download group that carry a curated selection wait
   at a barrier. They go on only once every sibling either has a unit manifest or has ended before its download.
   A sibling held before its download (at its handoff, say) is waited for as well, and the wait records it
@@ -1598,8 +1605,9 @@ each copy is now a file of its own, named by its archive and its path:
   now writes the archives (`X-SCOPE`).
 A path whose copies all agree in size and CRC32 stays one file, and every payload and `selection_sha256` of a listing
 without a repeated path is what it was. Interactive unpacks each archive of such a unit into a folder of its own and
-records it in `archive_placements` (`same_name_in_several_archives`); the gate's INP-1 then holds a file to what the
-declaration names of the archive whose folder it lies in.
+records it in `archive_placements` (`same_name_in_several_archives`); the gate's INP-1 and SUM-1 then hold a file, and
+the sample the input lineage gives it, to what the declaration names of the archive whose folder it lies in. An input
+converted from mzXML is held by its mzXML.
 
 Future work:
 - direct answers to `triage_header_disagreement` taken by a runner request (accept the header, accept the

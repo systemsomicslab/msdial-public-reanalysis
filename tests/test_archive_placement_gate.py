@@ -1,4 +1,5 @@
 """Exceptional disk placement retains the deposited, checksum-bound archive identity."""
+import json
 import tempfile
 import unittest
 from copy import deepcopy
@@ -216,7 +217,11 @@ class OneNameInSeveralArchivesTests(unittest.TestCase):
             downloads[name] = unit.archive(name, {f"{folder}/{member}": name.encode()}, listed={member: name.encode()})
             unit.manifest["archive_extractions"][-1].update(placement=folder, destination=str(unit.data / folder))
         for name, sample in running:
-            unit.extracted_input(f"{folders[name]}/{member}", downloads[name])["sample_id"] = sample
+            if member.endswith(".mzXML"):  # Interactive converts data/a1/S1.mzXML to converted/a1/S1.mzML
+                row, _record = unit.converted_input(unit.data / folders[name] / member, folder=folders[name])
+            else:
+                row = unit.extracted_input(f"{folders[name]}/{member}", downloads[name])
+            row["sample_id"] = sample
         project = unit.manifest["project"]
         project["analysis_inputs"] = [{"path": member, "kind": "file", "archive": name, "sample_id": sample}
                                       for name, sample in (running if declared is None else declared)]
@@ -247,7 +252,8 @@ class OneNameInSeveralArchivesTests(unittest.TestCase):
     def test_one_sample_in_both_archives_is_still_one_sample_twice(self):
         for declared in ((("cells.zip", "C1"), ("medium.zip", "C1")), (("cells.zip", "C1"), ("medium.zip", ""))):
             with self.subTest(declared=declared), tempfile.TemporaryDirectory() as root:
-                check = self.inp1(self.unit(root, declared=declared))
+                running = [(name, sample or "M1") for name, sample in declared]  # as the lease takes it from the declaration
+                check = self.inp1(self.unit(root, declared=declared, running=running))
                 self.assertEqual(verifier.FAIL, check.status)
                 self.assertIn("a1/S1.mzML and a2/S1.mzML", check.detail)
 
@@ -323,6 +329,100 @@ class OneNameInSeveralArchivesTests(unittest.TestCase):
             for row in unit.manifest["input_lineage"]["rows"]:
                 row["sample_id"] = ""
             self.assertEqual({"C1", "M1"}, set(verifier._input_samples(unit.manifest).values()))
+
+    def assert_both_refuse(self, unit, detail):
+        for name, check in (("INP-1", self.inp1(unit)), ("SUM-1", unit.sum1())):
+            with self.subTest(check=name):
+                self.assertEqual(verifier.FAIL, check.status)
+                self.assertIn(detail, check.detail)
+
+    def test_a_sample_the_lineage_and_the_csv_share_against_the_declaration_is_refused(self):
+        # The CSV is written from the lineage, so the two agree on a wrong sample; the declaration names the archive.
+        declared = (("cells.zip", "C1"), ("medium.zip", "M1"))
+        for member in ("S1.mzML", "S1.mzXML"):
+            with self.subTest(member=member), tempfile.TemporaryDirectory() as root:
+                unit = self.unit(root, member=member, declared=declared, running=(("cells.zip", "M1"), ("medium.zip", "C1")))
+                self.assert_both_refuse(unit, f"the input lineage gives a1/{member} to sample M1, and the declaration "
+                                              f"names {member} of cells.zip for C1")
+                self.assertIn(f"a2/{member} to sample C1", self.inp1(unit).detail)
+
+    def test_a_file_the_lease_excluded_is_held_to_its_archives_sample_too(self):
+        # An excluded input excuses its sample's missing CSV row, so its sample counts as well.
+        for sample, status in (("M1", verifier.PASS), ("C1", verifier.FAIL)):
+            with self.subTest(sample=sample), tempfile.TemporaryDirectory() as root:
+                unit = self.unit(root)
+                lineage = unit.manifest["input_lineage"]
+                lineage["excluded"] = [{**lineage["rows"].pop(), "sample_id": sample}]
+                unit.manifest["input_candidates"].pop()
+                self.assertEqual(status == verifier.FAIL, any("to sample C1, and the declaration names S1.mzML of medium.zip "
+                                 "for M1" in problem for problem in verifier._archive_declaration_problems(unit.manifest)))
+
+    def test_a_declaration_that_names_no_other_sample_contradicts_nothing(self):
+        # No sample of its own, the sample among several of one file, and case-insensitive names of the archive.
+        for declared in ((("cells.zip", "C1"), ("medium.zip", "")), (("cells.zip", "C1"), ("medium.zip", "M1"), ("medium.zip", "M2")),
+                         (("Cells.ZIP", "C1"), ("MEDIUM.zip", "M1"))):
+            with self.subTest(declared=declared), tempfile.TemporaryDirectory() as root:
+                self.assertEqual([], verifier._archive_declaration_problems(self.unit(root, declared=declared).manifest))
+
+    def test_the_most_specific_declared_path_gives_the_sample(self):
+        # medium.zip holds deep/S1.mzML and S1.mzML; the shorter path names the other file of the same archive.
+        for sample, refused in (("D1", False), ("M1", True)):
+            with self.subTest(sample=sample), tempfile.TemporaryDirectory() as root:
+                unit = self.unit(root, member="deep/S1.mzML", running=(("medium.zip", sample),), declared=(("medium.zip", "D1"),))
+                unit.manifest["project"]["analysis_inputs"].insert(0, {"path": "S1.mzML", "kind": "file",
+                                                                       "archive": "medium.zip", "sample_id": "M1"})
+                self.assertEqual(refused, bool(verifier._archive_declaration_problems(unit.manifest)))
+
+    def test_a_converted_input_is_held_to_the_archive_of_its_mzxml(self):
+        with tempfile.TemporaryDirectory() as root:
+            unit = self.unit(root, member="S1.mzXML")
+            self.assertEqual((verifier.PASS, "archive_verified"), (self.inp1(unit).status, unit.sum1().evidence["basis"]),
+                             self.inp1(unit).detail)
+            for row in unit.manifest["input_lineage"]["rows"]:
+                row["sample_id"] = ""
+            self.assertEqual(["C1", "M1"], list(verifier._input_samples(unit.manifest).values()))
+        with tempfile.TemporaryDirectory() as root:
+            unit = self.unit(root, member="S1.mzXML", running=(("cells.zip", "M1"),), declared=(("medium.zip", "M1"),))
+            self.assert_both_refuse(unit, "names S1.mzXML of another archive, not of cells.zip: a1/S1.mzXML")
+
+    def test_a_split_part_reads_its_raw_owners_folders(self):
+        # A part has the owner's declaration and rows, and no extraction record of its own.
+        with tempfile.TemporaryDirectory() as root:
+            unit = self.unit(root)
+            for row in unit.manifest["input_lineage"]["rows"]:
+                row["sample_id"] = ""
+            owner = unit.write() / "provenance" / "run-manifest.json"
+            part = {key: unit.manifest[key] for key in ("project", "input_directory", "input_lineage", "input_candidates")}
+            part["split_from"] = {"manifest_path": str(owner), "analysis_unit_id": "unit"}
+            self.assertEqual(["C1", "M1"], list(verifier._input_samples(part).values()))
+
+    def test_a_split_parts_own_rows_are_held_by_sum_1(self):
+        # INP-1 reads the raw owner's record for a part; SUM-1 reads the part's own rows with the owner's evidence.
+        for samples, status in ((("C1", "M1"), verifier.PASS), (("M1", "C1"), verifier.FAIL)):
+            with self.subTest(samples=samples), tempfile.TemporaryDirectory() as root:
+                unit = self.unit(root)
+                owner = Path(root) / "owner.json"
+                owner.write_bytes((unit.write() / "provenance" / "run-manifest.json").read_bytes())
+                part = {key: json.loads(json.dumps(unit.manifest[key]))
+                        for key in ("project", "input_directory", "input_lineage", "input_candidates")}
+                for row, sample in zip(part["input_lineage"]["rows"], samples):
+                    row["sample_id"] = sample
+                unit.manifest = {**part, "split_from": {"manifest_path": str(owner), "analysis_unit_id": "unit"}}
+                self.assertEqual(verifier.PASS, self.inp1(unit).status)
+                check = unit.sum1()
+                self.assertEqual(status == verifier.FAIL, check.status == verifier.FAIL, check.detail)
+                self.assertEqual(status == verifier.FAIL, "a1/S1.mzML to sample M1" in check.detail)
+
+    def test_an_ordinary_unit_is_not_held_to_it(self):
+        # The same contradiction where no archive has a folder of its own: the verdict is what it was.
+        with tempfile.TemporaryDirectory() as root:
+            unit = LineageUnit(root)
+            download = unit.archive("cells.zip", {"S1.mzML": b"one"})
+            unit.extracted_input("S1.mzML", download)["sample_id"] = "M1"
+            unit.manifest["project"].update(
+                analysis_inputs=[{"path": "S1.mzML", "kind": "file", "archive": "cells.zip", "sample_id": "C1"}],
+                sample_metadata=[{"sample_id": sample, "raw_file": f"{sample}.raw"} for sample in ("C1", "M1")])
+            self.assertEqual((verifier.PASS, "archive_verified"), (self.inp1(unit).status, unit.sum1().evidence["basis"]))
 
     def test_an_ordinary_unit_has_no_such_folder(self):
         with tempfile.TemporaryDirectory() as root:

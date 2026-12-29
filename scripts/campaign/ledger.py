@@ -100,7 +100,8 @@ STATES = ACTIVE_STATES + WAITING_STATES + TERMINAL_STATES
 RESUMABLE_STATES = tuple(state for state in ACTIVE_STATES if state != "split_parent")
 BOUNDARIES = ("1", "3", "4", "5", "split")
 # held: raw data the rules delete and Interactive did not (a failed run that left an mzTab-M, a deletion a
-# finalisation hold kept refusing). kept: raw data the rules keep (retention keep, no live boundary 5).
+# finalisation hold kept refusing), or raw data a refusal holds for a person (policy.RAW_HELD_REFUSALS). kept: raw data
+# the rules keep (retention keep, no live boundary 5).
 RAW_DISPOSITIONS = ("none", "present", "released", "discarded", "kept", "held", "deferred_to_parent")
 ATTEMPT_OUTCOMES = (
     "ok", "failed", "timeout", "cancelled", "interrupted", "stalled", "refused", "busy", "blocked", "fault",

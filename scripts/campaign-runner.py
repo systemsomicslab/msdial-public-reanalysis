@@ -39,7 +39,9 @@ THE ORDER OF USE
     python scripts/campaign-runner.py status|export|verify-env|pause|resume|skip|retry|release-held|recheck-held|revoke --campaign ID ...
         release-held --unit KEY deletes, under boundary 5, the raw data an ended unit holds against the rules
         once Interactive's deletion accepts them (the runner also looks again at every start and every few
-        hours); retry runs the unit again from its Class decision. recheck-held [--unit KEY] makes the step
+        hours). Raw data held for a person (status: raw_held, for_a_person) go only at this command: those of a unit
+        refused with curated_selection_content_mismatch, which is triaged again from them.
+        retry runs the unit again from its Class decision. recheck-held [--unit KEY] makes the step
         every held unit (or the one) was held at again now: for a unit the before-production gate gave no
         usable report for, the gate. The runner also makes it again at every start and every few hours.
         A unit Interactive's disposition holds (disposition_held: a multi-collision-energy AIF unit waiting for
@@ -104,7 +106,9 @@ one unit's analysis, and the runner goes on with the others. A unit is held, unr
 raw data kept, when the before-production gate gives no usable report (gate_held), or when Interactive
 gives a reply or a record for it that the runner cannot read or act on, a reply that does not parse among
 them (contract_held, the user's default of 2026-10-03), a job poll's among them once the job's Console or
-download no longer runs; a deletion Interactive cannot make as called leaves that unit's raw data held. What
+download no longer runs; a deletion Interactive cannot make as called leaves that unit's raw data held. A unit
+whose download holds another file than the one approved (curated_selection_content_mismatch) ends failed, its raw
+data held for a person until release-held. What
 pauses the whole campaign is what every unit would meet alike, the four pauses the status export names: a
 pin change, a short disk, a repository outage, and an Interactive backend that does not answer (a refused,
 timed-out or broken connection, to any call, the diagnostic's estimate included; the user's default of
