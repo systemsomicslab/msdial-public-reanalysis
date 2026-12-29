@@ -997,7 +997,10 @@ def class_on_rows(decision: Mapping[str, Any], triage: Mapping[str, Any], child:
 # samples. A selection that keeps none of them that carries a Class other than a QC's or a blank's (ST001882: 49 samples
 # measured in MS1 only are left out, and the pooled DDA runs, which no Catalog row names, are kept) has no side of the
 # contrast left, so nothing is compared at all. Such a unit runs as an abstention does: every file in the one Class All,
-# no contrast. The Catalog cannot record it (its abstention is refused where a declared factor defines a Class), so the
+# no contrast. This holds only where every kept file is known to be no declared sample's (files_beside_the_class): a kept
+# row the Class does not know, a file of role sample or of no known role, or an added member a declared sample's row
+# names may be such a sample under another name (ST002772: 32 of the 38 added members of its negative child are the
+# negative-mode files of the 32 declared samples), and the unit is refused as before. The Catalog cannot record it (its abstention is refused where a declared factor defines a Class), so the
 # decision is the campaign's: the plan derives it, says so in words, and the digest a person approves covers it; the
 # runner derives it again from the Catalog's decision of that moment, and writes it, ratified under that approval, into
 # the campaign's own handoff copy. The Catalog's Class is neither changed nor saved.
@@ -1022,6 +1025,54 @@ def keeps_no_declared_class(on_rows: Mapping[str, Any]) -> bool:
                 and not declared_classes(on_rows.get("counts_after") or {}))
 
 
+# The roles a kept file has that is no sample's; any other (sample, unknown, none) may be a declared sample's own file.
+_ROLES_OF_NO_SAMPLE = ("blank", "other", "qc")
+
+
+def _names_the_file(raw_file: Any, member_path: Any) -> bool:
+    """Whether a Catalog row's raw_file names this archive member: its file name, or that without its container suffix, as
+    a whole name in the text (a row may list several, mwTab's "x.raw RAW_FILE_NAME=x.mzML")."""
+    name = str(member_path or "").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].casefold()
+    stem = name.rsplit(".", 1)[0]
+    text = str(raw_file or "").casefold()
+    return any(re.search(rf"(?:^|[\s/\\=,;|\"']){re.escape(form)}(?=$|[\s/\\,;|\"']|\.[a-z0-9]+(?:$|[\s/\\,;|\"'.]))", text)
+               for form in {name, stem} if form)
+
+
+def files_beside_the_class(decision: Mapping[str, Any], triage: Mapping[str, Any],
+                           child: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """What the files of a selection are that keeps no declared Class (keeps_no_declared_class), counted: its rows and its
+    added members by role, the kept rows the Class decision does not name (a row without a sample id is one), and the
+    added members the raw_file of a declared sample's row names, whichever child that row is of."""
+    label_of = {str(sample): str(label) for sample, label in decision.get("assignments") or []}
+    mine = [item for item in kept_items(triage) if in_child(item, child)]
+    rows = [item for item in mine if item.get("row_index") is not None]
+    members = [item for item in mine if item.get("row_index") is None]
+    declared = [row.get("raw_file") or row.get("sample_id")
+                for row in [*(triage.get("rows") or []), *(triage.get("excluded_rows") or [])]
+                if str(row.get("sample_id")) in label_of and not _NON_SAMPLE_CLASS.match(label_of[str(row.get("sample_id"))])]
+    return {
+        "rows_by_role": dict(sorted(Counter(str(item.get("role") or "unknown") for item in rows).items())),
+        "members_by_role": dict(sorted(Counter(str(item.get("role") or "unknown") for item in members).items())),
+        "rows_unknown_to_the_class": sum(1 for item in rows if str(item.get("sample_id")) not in label_of),
+        "members_of_declared_samples": sum(1 for item in members
+                                           if any(_names_the_file(raw_file, item["member_path"]) for raw_file in declared)),
+    }
+
+
+def may_hold_declared_samples(files: Mapping[str, Any]) -> str:
+    """Why the files of a selection that keeps no declared Class may be declared samples' all the same, or ""."""
+    said = []
+    if files.get("rows_unknown_to_the_class"):
+        said.append(f"{files['rows_unknown_to_the_class']} kept row(s) the approved Class does not name")
+    for kind, key in (("kept row(s)", "rows_by_role"), ("added member(s)", "members_by_role")):
+        said += [f"{count} {kind} of role {role}" for role, count in (files.get(key) or {}).items()
+                 if role not in _ROLES_OF_NO_SAMPLE]
+    if files.get("members_of_declared_samples"):
+        said.append(f"{files['members_of_declared_samples']} added member(s) named by the raw_file of a declared sample's row")
+    return ", ".join(said)
+
+
 def class_from_selection_id(*, unit_id: str, purpose: str, catalog_proposal_id: str, selection_sha256: str) -> str:
     """The id of the campaign's Class decision for such a selection: a digest of what it rests on, so another Catalog
     Class or another selection gives another id, which the runner refuses as class_digest_changed."""
@@ -1033,13 +1084,21 @@ def class_from_selection_id(*, unit_id: str, purpose: str, catalog_proposal_id: 
 
 
 def class_from_selection(*, unit_id: str, purpose: str, decision: Mapping[str, Any], on_rows: Mapping[str, Any],
-                         selection: Mapping[str, Any]) -> dict[str, Any]:
+                         selection: Mapping[str, Any], files: Mapping[str, Any]) -> dict[str, Any]:
     """What the manifest records of the Class of a unit whose selection keeps no declared sample
-    (keeps_no_declared_class): the decision, what it rests on, and the sentence a person reads before approving it."""
+    (keeps_no_declared_class, and `files`, files_beside_the_class, holding none that may be one's): the decision, what it
+    rests on, and the sentence a person reads before approving it."""
+    problem = may_hold_declared_samples(files)
+    if problem:
+        raise ValueError(f"The selection of {unit_id} may keep declared samples: {problem}.")
     before = dict(on_rows.get("counts_before") or {})
     declared = declared_classes(before)
-    kept = int(selection.get("rows_kept") or 0)
-    added = int(selection.get("members_added") or 0)
+
+    def said(key: str) -> str:
+        found = files.get(key) or {}
+        return f" ({', '.join(f'{role} {count}' for role, count in found.items())})" if found else ""
+
+    kept, added = (sum((files.get(key) or {}).values()) for key in ("rows_by_role", "members_by_role"))
     return {
         "schema": CLASS_FROM_SELECTION_SCHEMA, "kind": "abstention", "reason": NO_DECLARED_CLASS_IN_SELECTION,
         "class_label": NO_CONTRAST_CLASS,
@@ -1049,12 +1108,15 @@ def class_from_selection(*, unit_id: str, purpose: str, decision: Mapping[str, A
         "selection_sha256": str(selection["selection_sha256"]),
         "catalog_class": {"proposal_id": str(decision["proposal_id"]),
                           "selected_fields": list(decision.get("selected_fields") or []),
-                          "counts": before, "counts_kept": dict(on_rows.get("counts_after") or {})},
+                          "counts": before, "counts_kept": dict(on_rows.get("counts_after") or {}),
+                          "unassigned_kept_rows": int(files.get("rows_unknown_to_the_class") or 0)},
+        "files": {key: dict(value) if isinstance(value, Mapping) else value for key, value in files.items()},
         "statement": (
             f"the Class {', '.join(map(str, decision.get('selected_fields') or [])) or 'the Catalog declares'} "
             f"({', '.join(declared)}) names {sum(before[label] for label in declared)} sample(s), and this selection "
-            f"keeps none of them: it runs on {kept} Catalog row(s) of no such Class and {added} archive member(s) no row "
-            f"names. Nothing is compared: every file is in the one Class {NO_CONTRAST_CLASS}, with no contrast"),
+            f"keeps none of them: it runs on {kept} Catalog row(s) of no such Class{said('rows_by_role')} and {added} archive "
+            f"member(s) the triage added{said('members_by_role')}, none of which has the role of a sample or is named by a "
+            f"declared sample's row. Nothing is compared: every file is in the one Class {NO_CONTRAST_CLASS}, with no contrast"),
     }
 
 

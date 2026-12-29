@@ -3,11 +3,13 @@
 A UNIT WHOSE SELECTION KEEPS NO DECLARED SAMPLE. ST001882's approved Class names 49 samples measured in MS1 only; its
 selection keeps the pooled DDA runs no Catalog row names. Nothing is left to compare, so the unit is planned with every
 file in the one Class All, the summary says so in words, and the approval's digest covers it. A contrast that loses one
-side while another stays is still refused. The Catalog is not asked to save anything: the campaign's own handoff copy
-carries the Class, ratified under the approval.
+side while another stays is still refused, and so is a selection that keeps files of samples under another name: a row
+the Class does not know, a row or an added member of role sample, or an added member a declared sample's row names. The
+Catalog is not asked to save anything: the campaign's own handoff copy carries the Class, ratified under the approval.
 
 REOPENING ONE CHILD. A child of a triaged unit (<unit_id>-<child_key>) that ended done is planned again by its own key,
-into a workspace of its own; its siblings are planned as they would be without it.
+into a workspace of its own; its siblings are planned as they would be without it. A key that is not planned again is
+named with the reason, and no run is planned, or split, into the workspace of another.
 
 Synthetic names and the public accession names of the eval fixtures only. Nothing is downloaded and no Console runs.
 """
@@ -61,31 +63,75 @@ class _Plan(base._Root):
 
 @unittest.skipUnless(contract.AVAILABLE, "the Interactive and Catalog checkouts are not where this test looks")
 class PlanWithoutADeclaredSampleTests(_Plan):
+    LEFT_OUT = {"left-out-1": "Treated", "left-out-2": "Control", "left-out-3": "Control"}
+
     def labels(self, unit: str, kept: str) -> dict[str, str]:
         """A Class naming two groups of samples the triage of `unit` leaves out, its kept samples all in `kept`."""
-        return {**{str(row["sample_id"]): kept for row in te.build_good(ACCESSION)[unit]["rows"]},
-                "left-out-1": "Treated", "left-out-2": "Control", "left-out-3": "Control"}
+        return {**{str(row["sample_id"]): kept for row in te.build_good(ACCESSION)[unit]["rows"]}, **self.LEFT_OUT}
+
+    def kept_as(self, unit: str, role: str) -> dict:
+        """The study's triage files, every row `unit` keeps in one role."""
+        docs = te.build_good(ACCESSION)
+        for row in docs[unit]["rows"]:
+            row["role"] = role
+        return docs
+
+    def members_only(self, unit: str, roles: dict[str, str], *, rows: int = 0) -> Path:
+        """A triage of `unit` that keeps `rows` of its rows and adds the archive members `roles` names, in their roles;
+        a member of another name than the study's files is put into the archive listing."""
+        docs = te.build_good(ACCESSION)
+        triage = docs[unit]
+        like = triage["rows"][0]
+        folder, archive = like["member_path"].rsplit("/", 1)[0], like["archive"]
+        listed = {f"{folder}/{name}": role for name, role in roles.items()}
+        ms1 = {"reason": "other", "belongs_to_unit": None, "detail": "Measured in MS1 only."}
+        left_out = {row["row_index"]: row["member_path"] for row in triage["rows"][rows:] if row["member_path"] not in listed}
+        for row in triage["rows"][rows:]:
+            triage["excluded_rows"].append({**{key: row[key] for key in ("row_index", "sample_id", "raw_file", "member_path")}, **ms1})
+        for other in docs.values():
+            for row in other["excluded_rows"]:
+                if other is not triage and row["row_index"] in left_out:
+                    row.update(ms1, member_path=left_out[row["row_index"]])
+        triage["rows"] = triage["rows"][:rows]
+        triage["added_members"] = [{**{key: value for key, value in like.items() if key not in ("row_index", "sample_id", "raw_file")},
+                                    "member_path": path, "role": role} for path, role in listed.items()]
+        triage["excluded_members"] = [item for item in triage.get("excluded_members") or [] if item["member_path"] not in listed]
+        root = base.write_triage(self.root, docs)
+        listing = root / ACCESSION / "inputs" / "archive-members.tsv"
+        text = listing.read_text(encoding="utf-8")
+        listing.write_text(text.rstrip("\n") + "\n" + "".join(f"{archive}\t{path}\t1000\t0000ABCD\n" for path in listed if path not in text),
+                           encoding="utf-8")
+        return root
+
+    def left_out(self, manifest: dict, unit: str) -> dict:
+        self.assertNotIn(unit, {item["unit_id"] for item in manifest["units"]})
+        return next(item for item in manifest["exclusions"] if item["unit_id"] == unit)
 
     def test_a_selection_that_keeps_no_declared_sample_is_planned_as_one_class_and_says_so(self) -> None:
         unit = UNITS[0]
         labels = self.labels(unit, "QC")
-        manifest = self.manifest(base.write_triage(self.root), {unit: declared(unit, labels)})
+        manifest = self.manifest(base.write_triage(self.root, self.kept_as(unit, "qc")), {unit: declared(unit, labels)})
         self.assertEqual([item for item in manifest["exclusions"] if item["unit_id"] == unit], [])
         planned = {item["unit_key"]: item for item in manifest["units"]}
         mine = planned[unit]
         block = mine["class_from_selection"]
+        rows = mine["curated_selection"]["rows_kept"]
         self.assertEqual((mine["class_kind"], mine["class_fields"]), ("abstention", []))
         self.assertEqual(mine["approved_class_digest"], block["proposal_id"])
         self.assertNotEqual(mine["approved_class_digest"], f"catalog-{unit}")
         self.assertEqual((block["class_label"], block["reason"]), ("All", "no_declared_class_in_selection"))
         self.assertEqual(block["catalog_class"]["proposal_id"], f"catalog-{unit}")
+        self.assertEqual(block["catalog_class"]["unassigned_kept_rows"], 0)
+        self.assertEqual(block["files"], {"rows_by_role": {"qc": rows}, "members_by_role": {}, "rows_unknown_to_the_class": 0,
+                                          "members_of_declared_samples": 0})
         self.assertEqual(block["selection_sha256"], mine["curated_selection"]["selection_sha256"])
         self.assertNotIn("class_from_selection", planned[UNITS[1]], "a unit whose Class is the Catalog's says nothing new")
         self.assertEqual(manifest["totals"]["class_kinds"], {"abstention": len(planned)})
         # The person who approves reads it in words, and the digest covers it.
         text = plan.summary_text(manifest, "sha256:" + "0" * 64)
         said = next(line for line in text.splitlines() if "NO DECLARED SAMPLE LEFT, NO CONTRAST" in line)
-        for word in ("Control, Treated", "names 3 sample(s)", "keeps none of them", "every file is in the one Class All", FIELD):
+        for word in ("Control, Treated", "names 3 sample(s)", "keeps none of them", "every file is in the one Class All", FIELD,
+                     f"{rows} Catalog row(s) of no such Class (qc {rows})"):
             self.assertIn(word, said)
         self.assertNotIn("LOST CLASSES", text)
         digest = plan.digest_of(plan.canonical_bytes(manifest))
@@ -99,6 +145,91 @@ class PlanWithoutADeclaredSampleTests(_Plan):
         self.assertNotIn("class_from_selection", events[("triage_validated", UNITS[1])])
         row = next(item for item in plan.ledger_rows(manifest)[0] if item["unit_key"] == unit)
         self.assertEqual((row["approved_class_digest"], row["class_kind"]), (block["proposal_id"], "abstention"))
+
+    def test_added_pools_alone_are_planned_and_their_roles_are_said(self) -> None:
+        unit = UNITS[0]
+        manifest = self.manifest(self.members_only(unit, {"Pool_DDA_01.raw": "qc", "Pool_DDA_02.raw": "qc", "Solvent_1.raw": "blank"}),
+                                 {unit: declared(unit, self.labels(unit, "Treated"))})
+        mine = next(item for item in manifest["units"] if item["unit_id"] == unit)
+        self.assertEqual(mine["class_from_selection"]["files"]["members_by_role"], {"blank": 1, "qc": 2})
+        text = plan.summary_text(manifest, "sha256:" + "0" * 64)
+        self.assertIn("3 archive member(s) the triage added (blank 1, qc 2)", text)
+
+    def test_added_members_of_role_sample_are_refused_with_their_number(self) -> None:
+        # ST002772's negative child: no row, 25 added members of role sample, the same samples' files of the other polarity.
+        unit = UNITS[0]
+        for role in ("sample", "unknown"):
+            with self.subTest(role=role):
+                manifest = self.manifest(self.members_only(unit, {"Run_01.raw": role, "Run_02.raw": role, "Pool_DDA_01.raw": "qc"}),
+                                         {unit: declared(unit, self.labels(unit, "Treated"))})
+                left = self.left_out(manifest, unit)
+                self.assertEqual(left["reason"], curated.CLASS_CONTRAST_LOST)
+                self.assertIn(f"2 added member(s) of role {role}", left["detail"])
+
+    def test_added_members_a_declared_samples_row_names_are_refused(self) -> None:
+        # Whatever role the triage gives them: the Catalog's own row says whose file it is.
+        unit = UNITS[0]
+        kept = te.build_good(ACCESSION)[unit]["rows"]
+        names = {row["member_path"].rsplit("/", 1)[-1]: "qc" for row in kept[:2]}
+        manifest = self.manifest(self.members_only(unit, {**names, "Pool_DDA_01.raw": "qc"}),
+                                 {unit: declared(unit, self.labels(unit, "Treated"))})
+        left = self.left_out(manifest, unit)
+        self.assertEqual(left["reason"], curated.CLASS_CONTRAST_LOST)
+        self.assertIn("2 added member(s) named by the raw_file of a declared sample's row", left["detail"])
+
+    def test_kept_rows_the_class_does_not_know_are_refused(self) -> None:
+        # The Catalog changed after the triage: the samples have other ids now, and the Class says nothing of these rows.
+        unit = UNITS[0]
+        rows = te.build_good(ACCESSION)[unit]["rows"]
+        groups = ["Treated" if index % 2 else "Control" for index in range(len(rows))]
+        renamed = {f"new-{row['sample_id']}": label for row, label in zip(rows, groups)}
+        some = {**{str(row["sample_id"]): "QC" for row in rows[:2]}, **{f"new-{row['sample_id']}": label for row, label in zip(rows[2:], groups)}}
+        triage = base.write_triage(self.root, self.kept_as(unit, "qc"))
+        for labels, unknown in ((renamed, len(rows)), (some, len(rows) - 2)):
+            with self.subTest(unknown=unknown):
+                left = self.left_out(self.manifest(triage, {unit: declared(unit, labels)}), unit)
+                self.assertEqual(left["reason"], curated.CLASS_CONTRAST_LOST)
+                self.assertIn(f"{unknown} kept row(s) the approved Class does not name", left["detail"])
+
+    def test_a_group_named_solvent_whose_rows_are_samples_keeps_the_catalogs_class(self) -> None:
+        # Solvent and Pool are names of a control group too: what the rows are is their role, not their label alone.
+        unit = UNITS[0]
+        rows = te.build_good(ACCESSION)[unit]["rows"]
+        triage = base.write_triage(self.root, self.kept_as(unit, "sample"))
+        one = {**{str(row["sample_id"]): "Solvent" for row in rows}, "x1": "Drug", "x2": "Drug"}
+        manifest = self.manifest(triage, {unit: declared(unit, one)})
+        mine = next(item for item in manifest["units"] if item["unit_id"] == unit)
+        self.assertNotIn("class_from_selection", mine)
+        self.assertEqual(mine["approved_class_digest"], f"catalog-{unit}", "planned with the Catalog's Class, as before the rule")
+        text = plan.summary_text(manifest, "sha256:" + "0" * 64)
+        self.assertNotIn("NO DECLARED SAMPLE LEFT", text)
+        self.assertIn("LOST CLASSES Drug", text)
+        left = self.left_out(self.manifest(triage, {unit: declared(unit, {**one, "x3": "Drug2"})}), unit)
+        self.assertEqual(left["reason"], curated.CLASS_CONTRAST_LOST)
+        self.assertIn(f"{len(rows)} kept row(s) of role sample", left["detail"])
+
+    def test_members_alone_that_keep_no_contrast_are_never_planned_with_a_class_of_several_labels(self) -> None:
+        # Interactive refuses such a run (curated_selection_class_contrast_lost) once everything is downloaded.
+        unit = UNITS[0]
+        labels = {str(row["sample_id"]): "Treated" for row in te.build_good(ACCESSION)[unit]["rows"]} | {"q1": "QC"}
+        manifest = self.manifest(self.members_only(unit, {"Run_01.raw": "sample"}), {unit: declared(unit, labels)})
+        self.assertEqual(self.left_out(manifest, unit)["reason"], curated.CLASS_CONTRAST_LOST)
+
+    def test_an_interactive_that_does_not_read_added_members_cannot_be_approved_for_them(self) -> None:
+        unit = UNITS[0]
+        beside = self.manifest(self.members_only(unit, {"Pool_DDA_01.raw": "qc"}, rows=3))
+        alone = self.manifest(self.members_only(unit, {"Pool_DDA_01.raw": "qc"}), {unit: declared(unit, self.labels(unit, "Treated"))})
+        rows = self.manifest(base.write_triage(self.root))
+        for name, manifest, version, refused in (
+                ("beside kept rows", beside, "0.5.82", True), ("beside kept rows", beside, "0.5.90", False),
+                ("a Class of the selection", alone, "0.5.89", True), ("a Class of the selection", alone, "0.5.90", False),
+                ("rows alone", rows, "0.5.69", False)):
+            with self.subTest(name=name, version=version):
+                manifest["pins"]["interactive"] = {"version": version}
+                said = [item for item in plan.approval_problems(manifest, ["1", "3", "4"]) if "0.5.90" in item]
+                self.assertEqual(bool(said), refused, said)
+                if refused:
+                    self.assertIn(unit, said[0])
 
     def test_a_contrast_that_loses_one_side_and_keeps_another_is_still_refused(self) -> None:
         unit = UNITS[0]
@@ -119,6 +250,16 @@ class PlanWithoutADeclaredSampleTests(_Plan):
         self.assertFalse(curated.keeps_no_declared_class(on_rows("proposal", {"QC": 9}, {})), "named no sample")
         self.assertFalse(curated.keeps_no_declared_class({"evaluated": False}))
 
+    def test_a_rows_raw_file_names_a_member_by_its_whole_name(self) -> None:
+        listed = "220317-NEG-034-CS36967.raw RAW_FILE_NAME=220317-NEG-034-CS36967.mzML RAW_FILE_NAME=220317-POS-034-CS36967.raw"
+        for raw_file, member, named in (
+                (listed, "a/220317-NEG-034-CS36967.raw", True), (listed, "a/220317-POS-034-CS36967.mzML", True),
+                (listed, "a/034-CS36967.raw", False), (listed, "a/220317-NEG-034-CS3696.raw", False),
+                ("S1", "a/S1.d/", True), ("a/S1.raw", "b/S1.raw", True), ("S10.raw", "S1.raw", False), ("QC_01", "QC.raw", False),
+                ("S1.d.zip", "S1.d", True), ("", "S1.raw", False), (None, "S1.raw", False)):
+            with self.subTest(raw_file=raw_file, member=member):
+                self.assertEqual(curated._names_the_file(raw_file, member), named)
+
     def test_the_id_holds_what_the_decision_rests_on(self) -> None:
         values = {"unit_id": "u", "purpose": "p", "catalog_proposal_id": "c", "selection_sha256": "s"}
         first = curated.class_from_selection_id(**values)
@@ -131,8 +272,8 @@ def without_a_class(unit: dict) -> dict:
     block = curated.class_from_selection(
         unit_id=unit["unit_id"], purpose="annotation of every experimental spectrum",
         decision={"proposal_id": campaign_fakes.World.class_digest(unit["unit_id"]), "selected_fields": [FIELD]},
-        on_rows={"counts_before": {"Treated": 3, "Control": 3}, "counts_after": {}},
-        selection={**unit["curated_selection"], "rows_kept": 0, "members_added": 2})
+        on_rows={"counts_before": {"Treated": 3, "Control": 3}, "counts_after": {}}, selection=unit["curated_selection"],
+        files={"rows_by_role": {}, "members_by_role": {"qc": 2}, "rows_unknown_to_the_class": 0, "members_of_declared_samples": 0})
     return {"approved_class_digest": block["proposal_id"], "class_kind": "abstention", "class_from_selection": block}
 
 

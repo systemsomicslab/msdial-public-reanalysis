@@ -245,6 +245,10 @@ DOWNLOAD_ONLY_RULE = (
     "(boundary 1) and its Class (boundary 3), never a run (4) or a deletion (5)")
 # The first Interactive that applies a curated selection (curated_selection_path, the integration contract's A).
 CURATED_SELECTION_INTERACTIVE = (0, 5, 69)
+# The first Interactive that runs the archive members a triage adds beside the rows it keeps. An earlier one counts them
+# (added_members_not_admitted) and runs without them: 32 finished runs lack their QCs and blanks so (INP-1, 2026-12-28).
+# The Class of a selection that keeps no declared sample (curated.class_from_selection) was tested on it alone.
+ADDED_MEMBERS_INTERACTIVE = (0, 5, 90)
 ION_MOBILITY_INSTRUMENT = re.compile(r"tims|synapt|vion|6560|cyclic", re.IGNORECASE)
 # Vendor containers that cannot hold an ion-mobility separation, as the Catalog names an input's format:
 # Bruker BAF, and TSF (a timsTOF's spectra with TIMS off). Waters .raw and Agilent .d can hold either.
@@ -2466,7 +2470,8 @@ def _plan_from_triage(
     rows. Everything else is excluded with its reason and the validator's own words. An entry that keeps no sample of
     the approved Class at all has nothing left to compare: it is planned with every file in the one Class All
     (curated.keeps_no_declared_class, _curated_units), while a contrast that loses one side and keeps another still
-    leaves the unit out.
+    leaves the unit out, and so does a selection whose files may be declared samples' under another name
+    (curated.may_hold_declared_samples), which the detail says.
 
     With `held` (plan --download-only-held), a unit left out as triage_missing or triage_not_pass is planned all the
     same, download-only: its download_only block goes into `held` by unit id (curated.download_only_record). A unit
@@ -2596,14 +2601,25 @@ def _plan_from_triage(
             continue
         lost = []
         for entry in entries:
-            entry["class_on_triaged_rows"] = curated.class_on_rows(decisions[unit["unit_id"]], entry["triage"], entry["child"])
-            if curated.keeps_no_declared_class(entry["class_on_triaged_rows"]):
-                entry[curated.CLASS_FROM_SELECTION] = curated.class_from_selection(
-                    unit_id=str(unit["unit_id"]), purpose=analysis_purpose, decision=decisions[unit["unit_id"]],
-                    on_rows=entry["class_on_triaged_rows"], selection=entry["curated_selection"])
-            elif entry["class_on_triaged_rows"].get("evaluated") and not entry["class_on_triaged_rows"]["contrast_intact"]:
+            decision = decisions[unit["unit_id"]]
+            on_rows = entry["class_on_triaged_rows"] = curated.class_on_rows(decision, entry["triage"], entry["child"])
+            samples_left = ""
+            if curated.keeps_no_declared_class(on_rows):
+                files = curated.files_beside_the_class(decision, entry["triage"], entry["child"])
+                samples_left = curated.may_hold_declared_samples(files)
+                if not samples_left:
+                    entry[curated.CLASS_FROM_SELECTION] = curated.class_from_selection(
+                        unit_id=str(unit["unit_id"]), purpose=analysis_purpose, decision=decision, on_rows=on_rows,
+                        selection=entry["curated_selection"], files=files)
+                    continue
+            # Members alone under a Class of several labels: Interactive refuses it once everything is downloaded.
+            members_alone = bool(samples_left and not entry["curated_selection"]["rows_kept"]
+                                 and len(on_rows["counts_before"]) > 1)
+            if on_rows.get("evaluated") and (not on_rows["contrast_intact"] or members_alone):
                 lost.append(f"{entry['curated_selection']['child_key'] or unit['unit_id']} loses "
-                            f"{', '.join(entry['class_on_triaged_rows']['lost_classes'])}")
+                            f"{', '.join(on_rows['lost_classes'])}"
+                            + (f", and is not planned without a contrast, since its files may be declared samples': {samples_left}"
+                               if samples_left else ""))
         if lost:
             excluded.append(_exclusion(unit, [curated.CLASS_CONTRAST_LOST], detail="; ".join(lost)))
             continue
@@ -3021,6 +3037,16 @@ def approval_problems(manifest: Mapping[str, Any], covers: Iterable[str]) -> lis
             f"{'.'.join(str(part) for part in CURATED_SELECTION_INTERACTIVE)} or later applies; the pinned Interactive is "
             f"{(manifest.get('pins', {}).get('interactive') or {}).get('version') or 'unstated'}, which would run each on "
             "its whole study's files")
+    beside = [str(unit.get("unit_key", unit.get("unit_id"))) for unit in curated_units
+              if (unit["curated_selection"].get("members_added") and unit["curated_selection"].get("rows_kept"))
+              or unit.get(curated.CLASS_FROM_SELECTION)]
+    if beside and (not version or version < ADDED_MEMBERS_INTERACTIVE):
+        problems.append(
+            f"{len(beside)} unit(s) add archive members beside the rows they keep, or keep no declared sample "
+            f"({', '.join(beside[:5])}{' ...' if len(beside) > 5 else ''}), which Interactive "
+            f"{'.'.join(str(part) for part in ADDED_MEMBERS_INTERACTIVE)} or later runs; the pinned Interactive is "
+            f"{(manifest.get('pins', {}).get('interactive') or {}).get('version') or 'unstated'}, which would leave the "
+            "added members out")
     if not manifest.get("units"):
         problems.append("the manifest plans no unit")
     covered = {str(item) for item in covers}
