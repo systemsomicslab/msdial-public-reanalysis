@@ -619,11 +619,13 @@ def check_preflight_claim(report: Report, provenance: dict | None, reason: str) 
 # "planned" one was approved and never built. Mirrored rather than imported, because the gate judges what
 # Interactive recorded without running Interactive's code, and in one place only;
 # tests/test_verify_extractor_and_release.py holds it equal to the table at EXTRACTOR_PINS_MIRRORED_FROM.
-EXTRACTOR_PINS_MIRRORED_FROM = "c9ef2f6"
+EXTRACTOR_PINS_MIRRORED_FROM = "12e9984"
 EXTRACTOR_RAW_TREE = "msrawdataworkbench"
 EXTRACTOR_COMMON_TREE = "MsdialWorkbench"
 EXTRACTOR_PIN_BUILT = "built"
 EXTRACTOR_PINNED_BUILDS = (
+    {"msrawdataworkbench": "7cd4389a219241f7bf58c764bbd469ae187b3898",
+     "MsdialWorkbench": "f0583493a44e73723f53ae312e33955f62052dd7", "state": "built"},
     {"msrawdataworkbench": "5f604462d7bd61141bf764ca04ce52bf3f6452c9",
      "MsdialWorkbench": "f0583493a44e73723f53ae312e33955f62052dd7", "state": "built"},
     {"msrawdataworkbench": "a12293c612a4e29b23d1d584f1c19556d76863f6",
@@ -5102,6 +5104,222 @@ def _encoding_conversion_problems(provenance: dict, records: "list | None") -> "
     return list(dict.fromkeys(problems)), passed_over
 
 
+def _campaign_curated():
+    """scripts/campaign/curated.py, beside this script: the campaign's own reading of a triage and of a Class."""
+    scripts = str(Path(__file__).resolve().parent)
+    if scripts not in sys.path:
+        sys.path.insert(0, scripts)
+    from campaign import curated
+    return curated
+
+
+def _curated_selection(manifest: dict | None) -> dict | None:
+    """The curated selection Interactive held the unit to (project.repository_metadata.curated_selection), or None."""
+    project = (manifest or {}).get("project")
+    metadata = project.get("repository_metadata") if isinstance(project, dict) else None
+    block = metadata.get("curated_selection") if isinstance(metadata, dict) else None
+    return block if isinstance(block, dict) and block else None
+
+
+# The first Interactive that reads the added members of a selection beside its kept rows. From it on every file of a
+# selection is admitted or the whole unit is refused (its apply_curated_selection), so a run that lacks one is not the
+# run that was approved.
+READS_ADDED_MEMBERS = (0, 5, 90)
+
+
+@dataclass
+class _SelectionHeld:
+    """What the accepted selection names against what the run was made of (_selection_against_inputs)."""
+    named: int = 0
+    admitted: int = 0
+    left_out: list = field(default_factory=list)   # member paths the selection names and the run does not admit
+    beyond: list = field(default_factory=list)     # files the run admits, declares or read that the selection does not name
+    undeclared: list = field(default_factory=list)  # member paths the run admits and does not declare as inputs
+    not_found: list = field(default_factory=list)  # named, declared, and neither an input of the lineage nor an excluded one
+    roles: dict = field(default_factory=dict)      # the left-out files' roles, counted
+    admitted_by: str = ""                          # the version of Interactive that admitted them
+    unread: str = ""                               # why the triage itself could not be compared, else ""
+    by_record: bool = False                        # compared with the run's own record of the selection in its place
+
+    def reads_added_members(self) -> bool:
+        version = tuple(int(part) for part in re.findall(r"\d+", self.admitted_by)[:3])
+        return len(version) == 3 and version >= READS_ADDED_MEMBERS
+
+    def fails(self) -> bool:
+        """Whether the run is not the one that was approved: it reads a file the selection does not name, or lacks one
+        although its Interactive reads them all, or its own records disagree. Members an Interactive before 0.5.90 left
+        out are said and no failure: it left them out of every run."""
+        return bool(self.beyond or self.undeclared or self.not_found or (self.left_out and self.reads_added_members()))
+
+    def sentence(self) -> str:
+        def names(paths: list) -> str:
+            return (", ".join(PureWindowsPath(item).name for item in paths[:5]) + (", ..." if len(paths) > 5 else ""))
+
+        parts = []
+        if self.left_out:
+            roles = ", ".join(f"{count} {role}" for role, count in sorted(self.roles.items()))
+            parts.append(f"{len(self.left_out)} of the {self.named} file(s) the accepted selection names are no input of "
+                         f"this run ({roles}: {names(self.left_out)})")
+        if self.beyond:
+            parts.append(f"{len(self.beyond)} input(s) of this run are no file the accepted selection names ({names(self.beyond)})")
+        if self.undeclared:
+            parts.append(f"{len(self.undeclared)} file(s) the run's own record admits are not among its declared inputs "
+                         f"({names(self.undeclared)})")
+        if self.not_found:
+            parts.append(f"{len(self.not_found)} declared file(s) of the selection are neither an input the lease records "
+                         f"nor one it excluded ({names(self.not_found)})")
+        if not parts:
+            return ""
+        why = ""
+        if self.left_out and self.admitted_by:
+            why = (f" (admitted by Interactive {self.admitted_by}, which admits every file of a selection or refuses the unit)"
+                   if self.reads_added_members() else
+                   f" (admitted by Interactive {self.admitted_by}; before 0.5.90 added members beside kept rows were "
+                   "recorded and never read)")
+        return ("THE RUN IS NOT THE WHOLE ACCEPTED SELECTION: " + "; ".join(parts) + ". The kept rows and admitted added "
+                f"members are {self.admitted}, where the selection names {self.named}" + why
+                + ". The counts above are of the files admitted, so they cannot show it")
+
+    def reading(self) -> str:
+        """What the comparison could not read, in words; "" where it read the triage the run names."""
+        if not self.unread:
+            return ""
+        if self.by_record:
+            return (f"The accepted selection was compared with the run's own record of the selection, not with its triage: "
+                    f"{self.unread}. An added member that record says was not admitted is told so; a Catalog row lost from "
+                    "that record would not show")
+        return (f"Whether they are all the accepted selection names was not compared: {self.unread}, and a child's siblings' "
+                "members are recorded beside its own")
+
+    def evidence(self) -> dict:
+        found = {"files_named": self.named, "files_admitted": self.admitted}
+        if self.left_out:
+            found.update(left_out_count=len(self.left_out), left_out=self.left_out[:10], left_out_roles=self.roles)
+        for name, count, paths in (("not_named", "not_named_count", self.beyond),
+                                   ("admitted_and_not_declared", "admitted_and_not_declared_count", self.undeclared),
+                                   ("not_found", "not_found_count", self.not_found)):
+            if paths:
+                found.update({count: len(paths), name: paths[:10]})
+        if self.unread:
+            found["not_compared"] = self.unread
+            if self.by_record:
+                found["compared_with"] = "the run's own record of the selection"
+        return {"accepted_selection": found}
+
+
+def _selection_against_inputs(manifest: dict | None) -> "_SelectionHeld | None":
+    """The files the accepted selection names against what the run was made of; None for a unit held to no selection.
+
+    The selection is the triage payload the run names, read by its recorded path and only where its sha256 is the
+    recorded one, cut to the run's child as the approved plan and Interactive cut it (curated.selection_canonical).
+    Where it cannot be read, a unit without children can still be told from the run's own record: every added member
+    it says it did not admit is one the selection names. A child's record lists its siblings' members there too, so a
+    child is then not compared. Either is said (reading): the record is the run's own account of what it was held to.
+
+    Three records of the run are held to it, since each alone can agree with itself: the kept rows and added members
+    Interactive admitted; the analysis inputs it declares from them; and the files the lease read, its lineage's inputs
+    (a converted one by the file it was read from) and those it or the campaign disposition excluded.
+    """
+    block = _curated_selection(manifest)
+    if block is None:
+        return None
+    admitted = [item for part in ("rows_kept", "added_members_admitted") for item in block.get(part) or []
+                if isinstance(item, dict) and item.get("member_path")]
+
+    def key(member: object, archive: object) -> tuple[str, str]:
+        text = str(member or "").replace("\\", "/").strip("/")
+        return text.casefold(), str(archive or "").strip().casefold()
+
+    result = _SelectionHeld(admitted_by=str((block.get("applied_by") or {}).get("msdial_interactive_version") or "")
+                            if isinstance(block.get("applied_by"), dict) else "")
+    held = {key(item["member_path"], item.get("archive")): str(item["member_path"]) for item in admitted}
+    result.admitted = len(held)
+    child = str(block.get("child_key") or "")
+    try:
+        path, sha256 = Path(str(block["path"])), str(block["triage_sha256"]).strip().casefold()
+        raw = path.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != sha256:
+            result.unread = "the triage file has another sha256 than the run names"
+            raise ValueError(result.unread)
+        triage = json.loads(raw.decode("utf-8-sig"))
+        curated = _campaign_curated()
+        named = {key(item["member_path"], item["archive_name"]): str(item["member_path"])
+                 for item in curated.selection_canonical(triage, {}, child or None)}
+        roles = {key(item.get("member_path"), item.get("archive")): str(item.get("role") or "")
+                 for item in [*(triage.get("rows") or []), *(triage.get("added_members") or [])]}
+    except (OSError, KeyError, TypeError, ValueError, AttributeError) as error:
+        result.unread = result.unread or ("the triage the run names is not there" if isinstance(error, FileNotFoundError)
+                                          else f"the triage the run names cannot be read ({type(error).__name__})")
+        others = [item for item in block.get("added_members_not_admitted") or [] if isinstance(item, dict)]
+        result.by_record = not child and isinstance(block.get("added_members_not_admitted"), list)
+        if not result.by_record:
+            others = []
+        named = {**held, **{key(item.get("member_path"), item.get("archive")): str(item.get("member_path") or "")
+                            for item in others}}
+        roles = {key(item.get("member_path"), item.get("archive")): str(item.get("role") or "") for item in others}
+    result.named = len(named)
+    out = sorted(set(named) - set(held))
+    result.left_out = [named[item] for item in out]
+    result.roles = dict(Counter(roles.get(item) or "file" for item in out))
+    beyond = {item[0]: held[item] for item in sorted(set(held) - set(named))}
+
+    def lacking(these: dict, those: dict) -> list:
+        """The keys of `these` that `those` do not have, an archive compared only where both name one."""
+        archives: dict[str, set[str]] = {}
+        for member, archive in those:
+            archives.setdefault(member, set()).add(archive)
+        return [item for item in sorted(these) if not (archives.get(item[0]) and (
+            not item[1] or "" in archives[item[0]] or item[1] in archives[item[0]]))]
+
+    project = manifest.get("project") if isinstance(manifest.get("project"), dict) else {}
+    declared = {key(item["path"], item.get("archive")): str(item["path"]) for item in _declared_inputs(project)[0] or []
+                if isinstance(item, dict) and item.get("path")}
+    if declared:
+        beyond.update({item[0]: declared[item] for item in lacking(declared, named)})
+        result.undeclared = [held[item] for item in lacking(held, declared)]
+    read, found = _files_the_lease_read(manifest, named)
+    beyond.update({relative.casefold(): relative for relative in read})
+    result.beyond = [beyond[item] for item in sorted(beyond)]
+    if found is not None:
+        gone = {*out, *lacking(named, declared)} if declared else set(out)
+        result.not_found = [named[item] for item in sorted(set(named) - found - gone)]
+    return result
+
+
+def _files_the_lease_read(manifest: dict, named: dict) -> "tuple[list[str], set | None]":
+    """(the files under the data root the lineage reads that `named` does not hold, the keys of `named` it or an exclusion
+    holds): each input of the lineage, a converted one by the file it was read from, and for the second alone each input
+    the lease or the campaign disposition excluded and each the one encoding rule left unused. A path is matched as Interactive's allow-list
+    matches it (_allowlist_forms), and in an archive's own folder by its archive (_in_archive_folder). ([], None) for a
+    manifest without a lineage."""
+    rows = _lineage_rows(manifest)
+    root = str(manifest.get("input_directory") or "")
+    if not rows or not root:
+        return [], None
+    place = _in_archive_folder(manifest)
+    by_path: dict[str, set] = {}
+    for member, archive in named:
+        by_path.setdefault(_declared_input_key(member), set()).add((member, archive))
+    inputs = [_row_member(row, root) for row in rows]
+    files = inputs + [_row_member(row, root) for row in _lineage_rows(manifest, "excluded")]
+    files += [_aif_input_key(path, root) for path in
+              [*_excluded_inputs(manifest), *(path for path, _reason in _lease_excluded(manifest).values()),
+               *_encoding_unused_paths(manifest)]]
+    unnamed: dict[str, str] = {}
+    found: set = set()
+    read = set(inputs)
+    for relative in dict.fromkeys(files):
+        file = place(relative)
+        matches = [(form, by_path[form]) for form in _allowlist_forms(_declared_input_key(file[1] if file else relative))
+                   if form in by_path]
+        keys = {item for _form, items in matches[:1] for item in items if file is None or item[1] in ("", file[0])}
+        if keys:
+            found |= keys
+        elif relative in read:
+            unnamed.setdefault(relative.casefold(), relative)
+    return sorted(unnamed.values()), found
+
+
 def check_analysis_inputs_are_the_inputs(
     report: Report, provenance: dict | None, reason: str, csv_rows: list[dict] | None, csv_reason: str,
 ) -> None:
@@ -5189,6 +5407,17 @@ def check_analysis_inputs_are_the_inputs(
     sample whose row states one, or the lease kept an input out as fragmentation_not_cid_hcd with no evidence that
     holds (_not_cid_hcd_problems). A lease before 0.5.52 is not judged by it.
     An input the lease kept out for it is counted beside the candidates, like any other it excluded itself.
+
+    THE ACCEPTED SELECTION (2026-12-28). In a unit held to a curated selection the declared inputs are the files
+    Interactive admitted from it, so every count above agrees where some were never admitted: before 0.5.90 the added
+    members beside kept rows were recorded and never read, and 32 finished runs of the campaigns lack files the
+    approved plan counts. The files the selection names (the triage the run names, by its sha256) are therefore
+    compared with those admitted, those declared and those the lease read or excluded (_selection_against_inputs).
+    Files an Interactive before 0.5.90 left out are a WARN that names them: the run is right for the files it holds, and
+    what it lacks is said here. It is a FAIL where Interactive 0.5.90 or later lacks one, since it admits them all or
+    refuses the unit; where the run reads a file the selection does not name; and where the run's own records of its
+    files disagree (_SelectionHeld.fails). Where the triage cannot be read the detail says what was compared in its
+    place. A split part's is its raw owner's.
 
     RUN POLICY: blocks_run, as the user named it (2026-10-01). A folder read as its member files, or
     an input the run never opens, gives results for files that are not the unit's.
@@ -5389,10 +5618,15 @@ def check_analysis_inputs_are_the_inputs(
     unattributed_evidence = unattributed.evidence() if unattributed else {}
     if encoding_evidence:
         lease["one_encoding_rule"] = encoding_evidence
+    selected = _selection_against_inputs(owner)
+    short = selected.sentence() if selected else ""
+    if selected:
+        lease.update(selected.evidence())
     if problems:
         report.add("INP-1", stage, INP1_TITLE, FAIL,
                    "What MS-DIAL will open is not what the Catalog declared it opens: " + "; ".join(problems)
-                   + ". A vendor folder read as its member files, or a sample dropped on the way, looks like this.",
+                   + ". A vendor folder read as its member files, or a sample dropped on the way, looks like this."
+                   + (f" {short}." if short else ""),
                    counts=counts, excluded=excluded_names, **lease, **unattributed_evidence)
         return
     less = f", less the {len(held)} the campaign disposition excluded," if held else ""
@@ -5422,13 +5656,16 @@ def check_analysis_inputs_are_the_inputs(
     sentence = _encoding_run_sentence(provenance, csv_rows)
     if sentence:
         detail += f" {sentence}."
+    if short:
+        detail += f" {short}."
+    if selected and selected.unread:
+        detail += f" {selected.reading()}."
     if unattributed:
         detail += (" " + unattributed.sentence() + ". Which declared input each one is, if any, is not recorded; "
                    "read them before the result is used.")
-        report.add("INP-1", stage, INP1_TITLE, WARN, detail, counts=counts, excluded=excluded_names, **lease,
-                   **unattributed_evidence)
-        return
-    report.add("INP-1", stage, INP1_TITLE, PASS, detail, counts=counts, excluded=excluded_names, **lease)
+    report.add("INP-1", stage, INP1_TITLE,
+               FAIL if selected and selected.fails() else WARN if unattributed or short else PASS, detail, counts=counts,
+               excluded=excluded_names, **lease, **unattributed_evidence)
 
 
 # The rules by which Interactive's lease pairs a declared raw-file name with an archive member that does
@@ -7302,6 +7539,10 @@ def check_analytical_order_is_real(
     input lineage; one that names an aliased row's input by its own name is read as that row
     (_order_stems), as _recorded_order_source reads it.
 
+    An order declared for some of the files only is a WARN: the added members a curated selection runs beside its rows
+    (Interactive 0.5.90) are numbered after them, in an order nobody declared. Interactive records it as the listing's
+    (order_source) with the number of files that declare one (declared_files), and ORD-2 withholds the criterion.
+
     RUN POLICY: record_only, as the user named it (2026-10-01). The order decides what a run-order
     metric may claim, which ORD-2 holds at publication, not what each file yields.
     """
@@ -7362,6 +7603,16 @@ def check_analytical_order_is_real(
                "warns on any run-order criterion reported against it." if single else ""),
             samples=len(order), single_class=single,
         )
+        return
+    record = (provenance or {}).get("analytical_order")
+    declared = record.get("declared_files") if isinstance(record, dict) else None
+    if (isinstance(declared, int) and 0 < declared < len(order)
+            and _recorded_order_source(provenance, csv_rows) in UNRECORDED_ORDER_SOURCES):
+        report.add("ORD-1", stage, "Recorded analytical order is a measurement", WARN,
+                   f"The repository declares an order for {declared} of the {len(order)} files only; the others (added "
+                   "members no sample row names, or rows that declare none) were numbered beside them, in an order "
+                   "nobody declared. No run-order metric may be reported against it, which ORD-2 holds.",
+                   samples=len(order), declared_files=declared)
         return
     report.add("ORD-1", stage, "Recorded analytical order is a measurement", PASS,
                "analytical_order is not a restatement of row order.", samples=len(order))
@@ -10013,6 +10264,43 @@ def _ratified(proposal: dict | None) -> bool:
 # The reasons the Catalog's declared-factor selection gives for abstaining (msdial_repository_catalog
 # class_proposal.ABSTENTION_REASONS).
 ABSTENTION_REASONS = ("no_declared_factor", "no_usable_declared_factor")
+# The campaign's own (campaign/curated.py, NO_DECLARED_CLASS_IN_SELECTION): the accepted selection keeps no row that
+# carries a declared Class, so the plan sets the Catalog's Class aside and compares nothing.
+NO_DECLARED_CLASS_IN_SELECTION = "no_declared_class_in_selection"
+
+
+def _class_from_selection_problems(contrast: dict, set_aside: dict, selection: object, whole: object) -> list[str]:
+    """Why a campaign's abstention for a selection that keeps no declared sample does not hold in this run; [] where it
+    does (CLS-3). `whole` is the selection of the unit the counts are of: this one's, or for a split part, whose own
+    record holds its share of the kept rows, its raw owner's; None where that cannot be read."""
+    if not isinstance(selection, dict):
+        return ["the run is held to no curated selection"]
+    problems = []
+    made_for = str(contrast.get("selection_sha256") or "").strip().casefold()
+    # Interactive's own hash of the selection, or the approved plan's, which it was sent and recorded beside it.
+    held_to = {str(selection.get(name) or "").strip().casefold() for name in ("selection_sha256", "manifest_selection_sha256")}
+    if not made_for or made_for not in held_to:
+        problems.append(f"it was made for the selection {made_for[:12] or '(none recorded)'}, and the run is held to "
+                        f"{str(selection.get('selection_sha256') or '')[:12] or 'none recorded'}")
+    if not isinstance(set_aside.get("counts"), dict) or not isinstance(set_aside.get("counts_kept"), dict):
+        return [*problems, "it does not record the samples the Class it sets aside names, or those the selection keeps"]
+    curated = _campaign_curated()
+    if not curated.declared_classes(set_aside["counts"]):
+        problems.append("the Class it sets aside names no declared Class, so there was no contrast to set aside")
+    kept = curated.declared_classes(set_aside["counts_kept"])
+    if kept:
+        problems.append(f"the selection keeps sample(s) of the declared Class(es) {', '.join(kept[:5])}")
+    # The kept rows are the ones the counts give a Class: a row beyond them is one the Class does not know, so whether it
+    # is a declared sample was never settled.
+    rows = [item for item in (whole if isinstance(whole, dict) else selection).get("rows_kept") or [] if isinstance(item, dict)]
+    counted = sum(int(count) for count in set_aside["counts_kept"].values() if isinstance(count, int))
+    if len(rows) > counted or (isinstance(whole, dict) and len(rows) != counted):
+        problems.append(f"the selection keeps {len(rows)} row(s) and the record gives a Class to {counted} of them (kept: "
+                        + (", ".join(str(item.get("sample_id") or item.get("member_path") or item.get("raw_file") or "?")
+                                     for item in rows[:5]) or "none") + (", ..." if len(rows) > 5 else "") + ")")
+    if set_aside.get("unassigned_kept_rows"):
+        problems.append(f"it records {set_aside['unassigned_kept_rows']} kept row(s) the Class it sets aside does not name")
+    return problems
 
 
 def _class_proposal(provenance: dict | None) -> dict | None:
@@ -10587,6 +10875,114 @@ def _executed_forms(label: str, aliases: dict[str, str]) -> set[str]:
     return {form for form in forms if form}
 
 
+def _r_made_name(text: str) -> str:
+    """A name as R's make.names writes it: X before a name that starts with neither a letter nor a dot no digit
+    follows, and a dot for every character that is no letter, digit, dot or underscore ("7-std" as "X7.std")."""
+    starts = text[:1].isalpha() or (text[:1] == "." and not text[1:2].isdigit())
+    return ("" if starts else "X") + "".join(
+        character if character.isalnum() or character in "._" else "." for character in text)
+
+
+def _container_name(path: str) -> str:
+    """A path's last component less its archive and container suffixes, in its own spelling."""
+    base = str(path).replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+    return _strip_suffix(_strip_suffix(base, ARCHIVE_SUFFIXES), CONTAINER_SUFFIXES)
+
+
+def _samples_declared_for(manifest: dict, row: dict, declared: list, place: "Callable[[str], tuple[str, str] | None]") -> set[str]:
+    """The samples these declared analysis inputs name for a lineage row's file: a converted input's for the file it was
+    read from, whether or not the declaration says it needs a conversion (requires_conversion, which _declared_samples
+    leaves to the conversion's record). By the most specific path, as Interactive matches it; in an archive's own folder
+    by its archive."""
+    relative = _row_member(row, str(manifest.get("input_directory") or ""))
+    file = place(relative)
+    if file is not None:
+        return _declared_samples_of_archive(declared, *file)
+    for form in _allowlist_forms(_declared_input_key(relative)):
+        entries = [item for item in declared if isinstance(item, dict) and _declared_input_key(item.get("path")) == form]
+        if entries:
+            return {str(item.get("sample_id") or "").strip() for item in entries} - {""}
+    return set()
+
+
+def _declared_for_rows(provenance: dict | None, csv_rows: list[dict], rows_left: set[str]) -> tuple[dict[str, set[str]], set[str]]:
+    """({CSV file_name: the samples its input is declared for}, every sample a file is declared for), of the rows of
+    `rows_left` the lineage knows."""
+    if not isinstance(provenance, dict):
+        return {}, set()
+    manifests = _lineage_manifests(provenance)
+    place = _in_archive_folder(manifests[-1])
+    lists = [_declared_inputs(item.get("project") if isinstance(item.get("project"), dict) else {})[0] or [] for item in manifests]
+    known = {str(item.get("sample_id") or "").strip() for declared in lists for item in declared if isinstance(item, dict)} - {""}
+    by_path: dict[str, tuple[dict, dict, list]] = {}
+    for manifest, declared in zip(manifests, lists):
+        for row in _lineage_rows(manifest):
+            by_path.setdefault(_path_key(row["path"]), (manifest, row, declared or lists[-1]))
+    aliases = _input_keys_by_console_path(provenance)
+    samples: dict[str, set[str]] = {}
+    for row in csv_rows:
+        name = str(row.get("file_name", ""))
+        found = by_path.get(_input_key(row, aliases)) if name in rows_left else None
+        if found and str(found[1].get("file_name") or name) == name:
+            samples[name] = _samples_declared_for(found[0], found[1], found[2], place)
+    return samples, known
+
+
+def _joined_by_declaration(declared: dict[str, set[str]], unmatched: dict[str, str]) -> dict[str, list[str]]:
+    """{approved sample: its CSV file_names} for rows whose input is the file declared for exactly one sample
+    (_declared_for_rows), one of `unmatched` ({sample id as declared: as approved}). A converted input's lineage row names
+    no sample where the sample's id is not its file's name, and the declaration still says whose file it is."""
+    found: dict[str, list[str]] = {}
+    for name, samples in declared.items():
+        sample = unmatched.get(next(iter(samples))) if len(samples) == 1 else None
+        if sample is not None:
+            found.setdefault(sample, []).append(name)
+    return found
+
+
+def _joined_by_made_names(provenance: dict | None, csv_rows: list[dict], approved: set[str], unmatched: set[str],
+                          rows_left: set[str]) -> dict[str, str]:
+    """{approved sample: CSV file_name} for samples whose id is their file's name as R's make.names writes it.
+
+    A submitter's table read in R carries its file names as column names: a file 7-std.mzXML is the sample
+    X7.std.mzXML, which no literal comparison joins. A pair is taken only from what every other rule left over, an
+    approved sample no row is and a row no sample is, and only one to one: no other approved sample has the same id
+    less its container suffix, and no other file of the run, a row's or an excluded input's, is written as the same
+    name. Two files that make.names writes alike ("7-std" and "7 std") name nobody. The last resort: a sample or a file
+    the declaration speaks of is not joined by a name (check_executed_class_matches_approved leaves both out).
+    """
+    if not unmatched or not rows_left:
+        return {}
+    aliases = _input_keys_by_console_path(provenance) if isinstance(provenance, dict) else {}
+    # Every file the run knows, by its made name: what a row opens, every input of the lineage (a split part's sibling's
+    # too), and what the disposition or the lease excluded.
+    known: dict[str, str] = {}
+    for manifest in _lineage_manifests(provenance or {}):
+        known.update({_path_key(row["path"]): str(row["path"]) for row in _lineage_rows(manifest)})
+        known.update({_path_key(path): path for path in _excluded_inputs(manifest)})
+        known.update({key: path for key, (path, _reason) in _lease_excluded(manifest).items()})
+    row_of = {_input_key(row, aliases): str(row.get("file_name", "")) for row in csv_rows}
+    files: dict[str, set[str]] = {}
+    for key, path in [*known.items(), *((key, name) for key, name in row_of.items()),
+                      *((_input_key(row, aliases), str(row.get("file_path", ""))) for row in csv_rows
+                        if _input_key(row, aliases) not in known)]:
+        files.setdefault(_r_made_name(_container_name(path)), set()).add(key)
+    samples: dict[str, set[str]] = {}
+    for sample in approved:
+        samples.setdefault(_container_name(sample), set()).add(sample)
+    found: dict[str, str] = {}
+    for sample in unmatched:
+        form = _container_name(sample)
+        keys = files.get(form) or set()
+        name = row_of.get(next(iter(keys)), "") if len(keys) == 1 else ""
+        # A name make.names leaves as it is was every other rule's to join, and they did not.
+        if name in rows_left and name != form and samples[form] == {sample}:
+            found[sample] = name
+    # One file has two spellings where the CSV renames it: a row two samples would each be is neither's.
+    taken = Counter(found.values())
+    return {sample: name for sample, name in found.items() if taken[name] == 1}
+
+
 def check_executed_class_matches_approved(
     report: Report, provenance: dict | None, reason: str,
     csv_rows: list[dict] | None, csv_reason: str,
@@ -10607,7 +11003,10 @@ def check_executed_class_matches_approved(
     (two inputs sharing a base name) the sample the Catalog declared the input for. Since Interactive builds
     the CSV from the lineage, a row's file_name may be an ASCII alias or a stem made unique by a digest
     (file_name_not_unique), which no sample's name or raw file is. A row the lineage says nothing of is
-    joined by name, as before (_files_of_samples). An approved sample with no row is absent unless its
+    joined by name, as before (_files_of_samples), and by the declaration, which goes before a name: the row's input, or
+    the file it was converted from, is the file declared for one of these samples (_joined_by_declaration). Only where nothing is declared for a sample, nor its file for another, is it joined by its
+    file's name as R's make.names writes it, one to one (_joined_by_made_names). The detail names the pairs. An approved
+    sample with no row is absent unless its
     input was excluded from the run, by a binding campaign disposition or by the lease, and then it is
     reported as excluded (_excluded_samples). Whose input an excluded one was is the lease's lineage to
     say before the CSV record, which is the CSV writer's own, and a sample the lineage gives an input
@@ -10683,9 +11082,24 @@ def check_executed_class_matches_approved(
     for name, sample in through_lineage.items():
         if sample in by_id:
             files_of_sample.setdefault(by_id[sample], []).append(name)
-    by_name = _files_of_samples(provenance, set(approved) - set(files_of_sample),
-                                set(executed) - set(through_lineage) - free)
+    rows_left = set(executed) - set(through_lineage) - free
+    by_name = _files_of_samples(provenance, set(approved) - set(files_of_sample), rows_left)
+    declared_for, declared_samples = _declared_for_rows(provenance, csv_rows, rows_left)
+    by_file = {}
+    for sample, names in _joined_by_declaration(declared_for, {sample.strip(): sample for sample in approved
+                                                               if sample not in files_of_sample}).items():
+        # What a name joins to it as well stays, but for a file declared for another sample.
+        named = by_name.get(sample) or []
+        by_name[sample] = names + [name for name in named if name not in names and not declared_for.get(name)]
+        if set(by_name[sample]) != set(named):
+            by_file[sample] = names
     files_of_sample.update(by_name)
+    rows_left -= {name for names in files_of_sample.values() for name in names}
+    made = _joined_by_made_names(
+        provenance, csv_rows, set(approved),
+        {sample for sample in approved if not files_of_sample.get(sample) and sample.strip() not in declared_samples},
+        {name for name in rows_left if not declared_for.get(name)})
+    files_of_sample.update({sample: [name] for sample, name in made.items()})
     unmatched = {sample for sample in approved if not files_of_sample.get(sample)}
     excluded = _excluded_samples(provenance, unmatched)
     delivery = _delivery_of(provenance, _unreached_samples(provenance, unmatched - set(excluded)))
@@ -10732,9 +11146,27 @@ def check_executed_class_matches_approved(
                   if len(labels) > 1]
                  + [f"{label!r} carries approved {sorted(labels)}" for label, labels in sorted(carried.items())
                     if len(labels) > 1])
-    joined_by_file = sum(1 for sample, files in by_name.items() if files and files != [sample])
-    joined_by_lineage = len(set(files_of_sample) - set(by_name))
+    joined_by_file = sum(1 for sample, files in by_name.items() if files and files != [sample] and sample not in by_file)
+    joined_by_lineage = len(set(files_of_sample) - set(by_name) - set(made))
     evidence = {"assignments": len(approved), "joined_through_raw_file": joined_by_file}
+    made_sentence = ""
+    if by_file:
+        pairs = {sample: ", ".join(sorted(names)) for sample, names in sorted(by_file.items())}
+        evidence["joined_through_declared_file"] = dict(list(pairs.items())[:10])
+        evidence["joined_through_declared_file_count"] = len(pairs)
+        made_sentence = (
+            f" {len(pairs)} sample(s) were joined to the file declared for them (project.analysis_inputs), by "
+            "its path, since the lineage names no sample there and their names do not join them to it ("
+            + ", ".join(f"{sample} is {names}" for sample, names in list(pairs.items())[:3])
+            + (", ..." if len(pairs) > 3 else "") + ").")
+    if made:
+        evidence["joined_as_r_make_names"] = dict(sorted(made.items())[:10])
+        evidence["joined_as_r_make_names_count"] = len(made)
+        made_sentence += (
+            f" {len(made)} sample(s) were joined to their file by its name as R's make.names writes it, one to one and "
+            "with no other file or sample of that name in the run ("
+            + ", ".join(f"{sample} is {name}" for sample, name in sorted(made.items())[:3])
+            + (", ..." if len(made) > 3 else "") + ").")
     if joined_by_lineage:
         evidence["joined_through_lineage"] = joined_by_lineage
     if excluded:
@@ -10820,6 +11252,7 @@ def check_executed_class_matches_approved(
             if undelivered or unpaired or without_attribution:
                 detail += f", so the run covers {analysed} of the {len(approved)} approved samples by attribution"
             detail += "."
+        detail += made_sentence
         report.add("CLS-2", stage, "Executed Class is the Class that was approved",
                    FAIL if unpaired else WARN if undelivered or free_sentence else PASS, detail, **evidence)
         return
@@ -10833,7 +11266,7 @@ def check_executed_class_matches_approved(
            if undelivered else "")
         + (f" {len(unpaired)} further approved sample(s) were delivered and left unpaired "
            "(delivered_unpaired_samples)." if unpaired else "")
-        + (f" {free_sentence[:1].upper() + free_sentence[1:]}." if free_sentence else ""),
+        + (f" {free_sentence[:1].upper() + free_sentence[1:]}." if free_sentence else "") + made_sentence,
         differing=differing[:10], missing=missing[:10], unapproved=extra[:10],
         **({"regrouped": regrouped[:10]} if regrouped else {}), **evidence,
     )
@@ -10852,6 +11285,12 @@ def check_class_proposal_was_accepted(report: Report, provenance: dict | None, r
     the abstention Class or in "Unattributed", which no assignment of the ratified record gives them: a ratified
     decision is then a WARN that lists them with manifest.unattributed_members.count, never a PASS
     (_unattributed_beside_the_decision).
+
+    THE CAMPAIGN'S OWN ABSTENTION (2026-12-28; campaign/curated.py class_from_selection). Where the accepted selection
+    keeps no row of a declared Class, the campaign's plan, not the Catalog, decides that nothing is compared, for the
+    reason no_declared_class_in_selection. It is a PASS only where the record bears it out: it was made for the
+    selection this run is held to (selection_sha256), and the Class it sets aside keeps none but a QC's or a blank's
+    rows (catalog_class.counts_kept). Otherwise it removes a contrast that still stands, and is a FAIL.
 
     RUN POLICY: record_only, as the user named it (2026-10-01), as for CLS-1.
     """
@@ -10918,6 +11357,21 @@ def check_class_proposal_was_accepted(report: Report, provenance: dict | None, r
                            status=status, abstention=True, labels=labels[:5], selected_fields=fields)
                 return
             reason = str(contrast.get("reason") or "")
+            if status in RATIFIED_STATUSES and reason == NO_DECLARED_CLASS_IN_SELECTION:
+                set_aside = contrast.get("catalog_class") if isinstance(contrast.get("catalog_class"), dict) else {}
+                owner = _raw_owner_manifest(provenance)[0] if isinstance(provenance.get("split_from"), dict) else provenance
+                problems = _class_from_selection_problems(contrast, set_aside, selection, _curated_selection(owner))
+                fields = ", ".join(str(item) for item in set_aside.get("selected_fields") or []) or "the Catalog declares"
+                report.add("CLS-3", stage, "The executed grouping was ratified", FAIL if problems else PASS,
+                           ("The Class decision is an abstention the campaign made for a selection that keeps no "
+                            "declared sample, and the record does not bear it out: " + "; ".join(problems) + "."
+                            if problems else
+                            f"The Class decision is a ratified abstention of the campaign ({reason}): the accepted "
+                            f"selection keeps no sample of the Class {fields}, so there is no contrast and every file "
+                            f"is in Class {labels[0]!r}. Status is {status!r}."),
+                           status=status, abstention=True, reason=reason, model=model, warnings=warnings[:4],
+                           class_set_aside=set_aside)
+                return
             if status in RATIFIED_STATUSES and reason not in ABSTENTION_REASONS:
                 # Ratified, but not for a reason the Catalog's selection gives: the decision stands and
                 # the record does not say why no declared factor could be used.

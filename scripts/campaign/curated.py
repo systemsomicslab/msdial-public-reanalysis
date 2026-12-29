@@ -993,6 +993,171 @@ def class_on_rows(decision: Mapping[str, Any], triage: Mapping[str, Any], child:
     }
 
 
+# THE CLASS OF A SELECTION THAT KEEPS NO DECLARED SAMPLE (2026-12-28). The approved Class names a unit's Catalog
+# samples. A selection that keeps none of them that carries a Class other than a QC's or a blank's (ST001882: 49 samples
+# measured in MS1 only are left out, and the pooled DDA runs, which no Catalog row names, are kept) has no side of the
+# contrast left, so nothing is compared at all. Such a unit runs as an abstention does: every file in the one Class All,
+# no contrast. This holds only where every kept file is known to be no declared sample's (files_beside_the_class): a kept
+# row the Class does not know, a file of role sample or of no known role, or an added member a declared sample's row
+# names may be such a sample under another name (ST002772: 32 of the 38 added members of its negative child are the
+# negative-mode files of the 32 declared samples), and the unit is refused as before. The Catalog cannot record it (its abstention is refused where a declared factor defines a Class), so the
+# decision is the campaign's: the plan derives it, says so in words, and the digest a person approves covers it; the
+# runner derives it again from the Catalog's decision of that moment, and writes it, ratified under that approval, into
+# the campaign's own handoff copy. The Catalog's Class is neither changed nor saved.
+CLASS_FROM_SELECTION = "class_from_selection"
+CLASS_FROM_SELECTION_SCHEMA = "msdial-class-from-selection.v1"
+NO_DECLARED_CLASS_IN_SELECTION = "no_declared_class_in_selection"
+CLASS_FROM_SELECTION_MODEL = "campaign-plan-class-from-selection"
+NO_CONTRAST_CLASS = "All"
+CLASS_PROPOSAL_MISSING = "class_proposal:missing"
+
+
+def declared_classes(counts: Mapping[str, Any]) -> list[str]:
+    """The labels of a Class count that name samples: neither a QC's nor a blank's."""
+    return sorted(label for label, count in counts.items() if count and not _NON_SAMPLE_CLASS.match(label))
+
+
+def keeps_no_declared_class(on_rows: Mapping[str, Any]) -> bool:
+    """Whether a Class cut to the kept rows (class_on_rows) is a proposal with nothing left to compare at all: it named
+    samples, and no kept row carries one of their Classes. One side lost while another stays is not this."""
+    return bool(on_rows.get("evaluated") and on_rows.get("kind") == "proposal"
+                and declared_classes(on_rows.get("counts_before") or {})
+                and not declared_classes(on_rows.get("counts_after") or {}))
+
+
+# The roles a kept file has that is no sample's; any other (sample, unknown, none) may be a declared sample's own file.
+_ROLES_OF_NO_SAMPLE = ("blank", "other", "qc")
+
+
+def _names_the_file(raw_file: Any, member_path: Any) -> bool:
+    """Whether a Catalog row's raw_file names this archive member: its file name, or that without its container suffix, as
+    a whole name in the text (a row may list several, mwTab's "x.raw RAW_FILE_NAME=x.mzML")."""
+    name = str(member_path or "").replace("\\", "/").rstrip("/").rsplit("/", 1)[-1].casefold()
+    stem = name.rsplit(".", 1)[0]
+    text = str(raw_file or "").casefold()
+    return any(re.search(rf"(?:^|[\s/\\=,;|\"']){re.escape(form)}(?=$|[\s/\\,;|\"']|\.[a-z0-9]+(?:$|[\s/\\,;|\"'.]))", text)
+               for form in {name, stem} if form)
+
+
+def files_beside_the_class(decision: Mapping[str, Any], triage: Mapping[str, Any],
+                           child: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """What the files of a selection are that keeps no declared Class (keeps_no_declared_class), counted: its rows and its
+    added members by role, the kept rows the Class decision does not name (a row without a sample id is one), and the
+    added members the raw_file of a declared sample's row names, whichever child that row is of."""
+    label_of = {str(sample): str(label) for sample, label in decision.get("assignments") or []}
+    mine = [item for item in kept_items(triage) if in_child(item, child)]
+    rows = [item for item in mine if item.get("row_index") is not None]
+    members = [item for item in mine if item.get("row_index") is None]
+    declared = [row.get("raw_file") or row.get("sample_id")
+                for row in [*(triage.get("rows") or []), *(triage.get("excluded_rows") or [])]
+                if str(row.get("sample_id")) in label_of and not _NON_SAMPLE_CLASS.match(label_of[str(row.get("sample_id"))])]
+    return {
+        "rows_by_role": dict(sorted(Counter(str(item.get("role") or "unknown") for item in rows).items())),
+        "members_by_role": dict(sorted(Counter(str(item.get("role") or "unknown") for item in members).items())),
+        "rows_unknown_to_the_class": sum(1 for item in rows if str(item.get("sample_id")) not in label_of),
+        "members_of_declared_samples": sum(1 for item in members
+                                           if any(_names_the_file(raw_file, item["member_path"]) for raw_file in declared)),
+    }
+
+
+def may_hold_declared_samples(files: Mapping[str, Any]) -> str:
+    """Why the files of a selection that keeps no declared Class may be declared samples' all the same, or ""."""
+    said = []
+    if files.get("rows_unknown_to_the_class"):
+        said.append(f"{files['rows_unknown_to_the_class']} kept row(s) the approved Class does not name")
+    for kind, key in (("kept row(s)", "rows_by_role"), ("added member(s)", "members_by_role")):
+        said += [f"{count} {kind} of role {role}" for role, count in (files.get(key) or {}).items()
+                 if role not in _ROLES_OF_NO_SAMPLE]
+    if files.get("members_of_declared_samples"):
+        said.append(f"{files['members_of_declared_samples']} added member(s) named by the raw_file of a declared sample's row")
+    return ", ".join(said)
+
+
+def class_from_selection_id(*, unit_id: str, purpose: str, catalog_proposal_id: str, selection_sha256: str) -> str:
+    """The id of the campaign's Class decision for such a selection: a digest of what it rests on, so another Catalog
+    Class or another selection gives another id, which the runner refuses as class_digest_changed."""
+    return "selection-" + sha256_bytes(canonical_json({
+        "schema": CLASS_FROM_SELECTION_SCHEMA, "unit_id": unit_id, "purpose": purpose,
+        "catalog_proposal_id": catalog_proposal_id, "reason": NO_DECLARED_CLASS_IN_SELECTION,
+        "class_label": NO_CONTRAST_CLASS, "selection_sha256": selection_sha256,
+    }))[:20]
+
+
+def class_from_selection(*, unit_id: str, purpose: str, decision: Mapping[str, Any], on_rows: Mapping[str, Any],
+                         selection: Mapping[str, Any], files: Mapping[str, Any]) -> dict[str, Any]:
+    """What the manifest records of the Class of a unit whose selection keeps no declared sample
+    (keeps_no_declared_class, and `files`, files_beside_the_class, holding none that may be one's): the decision, what it
+    rests on, and the sentence a person reads before approving it."""
+    problem = may_hold_declared_samples(files)
+    if problem:
+        raise ValueError(f"The selection of {unit_id} may keep declared samples: {problem}.")
+    before = dict(on_rows.get("counts_before") or {})
+    declared = declared_classes(before)
+
+    def said(key: str) -> str:
+        found = files.get(key) or {}
+        return f" ({', '.join(f'{role} {count}' for role, count in found.items())})" if found else ""
+
+    kept, added = (sum((files.get(key) or {}).values()) for key in ("rows_by_role", "members_by_role"))
+    return {
+        "schema": CLASS_FROM_SELECTION_SCHEMA, "kind": "abstention", "reason": NO_DECLARED_CLASS_IN_SELECTION,
+        "class_label": NO_CONTRAST_CLASS,
+        "proposal_id": class_from_selection_id(
+            unit_id=unit_id, purpose=purpose, catalog_proposal_id=str(decision["proposal_id"]),
+            selection_sha256=str(selection["selection_sha256"])),
+        "selection_sha256": str(selection["selection_sha256"]),
+        "catalog_class": {"proposal_id": str(decision["proposal_id"]),
+                          "selected_fields": list(decision.get("selected_fields") or []),
+                          "counts": before, "counts_kept": dict(on_rows.get("counts_after") or {}),
+                          "unassigned_kept_rows": int(files.get("rows_unknown_to_the_class") or 0)},
+        "files": {key: dict(value) if isinstance(value, Mapping) else value for key, value in files.items()},
+        "statement": (
+            f"the Class {', '.join(map(str, decision.get('selected_fields') or [])) or 'the Catalog declares'} "
+            f"({', '.join(declared)}) names {sum(before[label] for label in declared)} sample(s), and this selection "
+            f"keeps none of them: it runs on {kept} Catalog row(s) of no such Class{said('rows_by_role')} and {added} archive "
+            f"member(s) the triage added{said('members_by_role')}, none of which has the role of a sample or is named by a "
+            f"declared sample's row. Nothing is compared: every file is in the one Class {NO_CONTRAST_CLASS}, with no contrast"),
+    }
+
+
+def selection_class_proposal(block: Mapping[str, Any], *, unit_id: str, purpose: str, sample_ids: Iterable[str],
+                             ratification: Mapping[str, Any], at: str) -> dict[str, Any]:
+    """The Class record of class_from_selection in the Catalog's form (an accepted, ratified abstention), for the
+    campaign's own handoff copy: Interactive cuts it to the kept rows and gives the added members its one label, as it
+    does with an abstention of the Catalog's."""
+    label, catalog_class = str(block["class_label"]), dict(block["catalog_class"])
+    identifier = str(block["proposal_id"])
+    return {
+        "proposal_id": identifier, "unit_id": unit_id, "purpose": purpose, "selected_fields": [],
+        "assignments": [{"sample_id": sample, "class_label": label, "values": {}}
+                        for sample in dict.fromkeys(str(item) for item in sample_ids)],
+        "rationale": f"In this unit {block['statement']}.",
+        "contrast_definition": {"kind": "abstention", "reason": str(block["reason"]), "class_label": label,
+                                "considered": [], "catalog_class": catalog_class,
+                                "selection_sha256": str(block["selection_sha256"])},
+        "model": CLASS_FROM_SELECTION_MODEL, "prompt_hash": "", "status": ACCEPTED_CLASS_STATUS,
+        "warnings": [f"The run carries no contrast: every sample takes the one Class '{label}'. The Catalog's Class "
+                     f"({catalog_class.get('proposal_id')}) keeps no sample in the curated selection; it was not changed."],
+        "ratified_by": str(ratification.get("approval_id") or ""),
+        "ratification": {"kind": "campaign_approval", "authorization_schema": "msdial-campaign-authorization.v1",
+                         "boundary": 3, **dict(ratification), "proposal_id": identifier, "abstention": True,
+                         "ratified_at": at},
+    }
+
+
+def handoff_with_class(payload: Mapping[str, Any], proposal: Mapping[str, Any]) -> dict[str, Any]:
+    """A handoff the Catalog wrote with no Class, carrying `proposal`: the Class, the blocking reason it settles and the
+    two readiness keys, each as msdial_catalog_reanalysis_handoff writes them for a saved Class. Nothing else changes."""
+    if payload.get("class_proposal") is not None:
+        raise ValueError("The handoff already carries a Class proposal; the campaign puts none in its place.")
+    out = dict(payload)
+    blocking = [item for item in payload.get("blocking_reasons") or [] if str(item) != CLASS_PROPOSAL_MISSING]
+    out.update(class_proposal=dict(proposal), blocking_reasons=blocking, ready_for_download_planning=not blocking)
+    if not blocking:
+        out["next_action"] = "Pass this handoff to MS-DIAL Interactive for bounded download planning."
+    return out
+
+
 def _counts(items: Iterable[Mapping[str, Any]], key: str) -> dict[str, int]:
     return dict(sorted(Counter(str(item.get(key)) for item in items if item.get(key) is not None).items()))
 

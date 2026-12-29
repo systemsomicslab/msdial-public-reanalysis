@@ -904,6 +904,15 @@ class FakeInteractive:
             self._update(manifest_path, lambda manifest: manifest["campaign_disposition"].update(applied=True))
         return {"ok": True, "applied": script.classify_applies, "held": None, "disposition": script.disposition}
 
+    def split_preview(self, *, manifest_path: str) -> dict[str, Any]:
+        """plan_acquisition_split: the parts a split would make, each beside the unit's workspace under the unit's name."""
+        parent = self.store.read(manifest_path) or {}
+        unit = parent["project"]["analysis_unit_id"]
+        self.calls.append(("split_preview", {"manifest_path": manifest_path}))
+        return {"ok": True, "already_split": parent.get("status") == "split_by_acquisition", "blockers": [],
+                "parts": [{"analysis_unit_id": f"{unit}-{mode}", "workspace": str(Path(parent["workspace"]).parent / f"{unit}-{mode}")}
+                          for mode in self.world.scripts[unit].split_modes]}
+
     def split(self, *, manifest_path: str, authorization_path: str) -> dict[str, Any]:
         self.calls.append(("split", {"manifest_path": manifest_path}))
         parent = self.store.read(manifest_path) or {}
@@ -1367,8 +1376,9 @@ class FakeCatalog:
         path.write_bytes(handoff_bytes(value))
         return {"ok": True, "handoff_path": str(path), "blocking_reasons": []}
 
-    def copy_handoff(self, response: dict[str, Any], destination: Path) -> dict[str, Any]:
-        return ports.copy_handoff(response, destination)
+    def copy_handoff(self, response: dict[str, Any], destination: Path,
+                     class_proposal: dict[str, Any] | None = None) -> dict[str, Any]:
+        return ports.copy_handoff(response, destination, class_proposal)
 
     def download_objects(self, unit_ids: list[str]) -> dict[str, Any]:
         self.object_requests.append(list(unit_ids))
@@ -1566,11 +1576,14 @@ class World:
         first = {group: unit_ids.index(members[0]) for group, members in (download_groups or {}).items()}
         self.unit_objects: dict[str, list[str]] = {
             unit: [f"https://repository.example/download/{group}.tar"] for unit, group in grouped.items()}
+        planned = {str(item.get("unit_key")): item["approved_class_digest"] for item in (manifest or {}).get("units") or []
+                   if item.get("class_from_selection")}
         self.units = [
             {"unit_key": unit, "catalog_unit_id": (catalog_units or {}).get(unit, unit), "repository": "metabolights",
              "accession": f"MTBLS{first.get(grouped.get(unit, ''), index) + 9000}",
              "order_index": index, "download_group_id": grouped.get(unit, f"group-{index}"),
-             "approved_class_digest": self.class_digest((catalog_units or {}).get(unit, unit)),
+             # The manifest's own digest where the campaign derives the Class, else the fake Catalog's.
+             "approved_class_digest": planned.get(unit) or self.class_digest((catalog_units or {}).get(unit, unit)),
              "class_kind": "abstention", "known_bytes": known_bytes, "size_known": int(size_known), "has_archive": 0,
              "instrument": "Agilent 6545 Q-TOF", "ion_mode": "Positive"}
             for index, unit in enumerate(unit_ids)

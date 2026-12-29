@@ -17,7 +17,8 @@ THE ORDER OF USE
         msdial-unit-triage skill's): scripts/validate-triage.py judges every accession, only a pass is planned, and
         each unit carries its curated_selection, so the digest covers the selection. --reopen <tsv> (columns
         unit_key, reason_code, evidence_path; with --replan-from and --triage-dir) plans named done units of the
-        earlier campaign again, each into a workspace of its own, <unit_key>@<campaign id>.
+        earlier campaign again, each into a workspace of its own, <unit_key>@<campaign id>. A child's key,
+        <unit_id>-<child_key>, reopens that child alone.
         --download-only-held (with --triage-dir; the author's decision of 2026-11-19) plans every unit the triage would
         leave out as triage_missing or triage_not_pass (needs a person, abstained, out of scope, mzXML only, ...) as a
         download-only unit: downloaded on the handoff's whole file list, never preflighted or run, ended kept with its
@@ -1348,8 +1349,8 @@ def parser() -> argparse.ArgumentParser:
                       help="with --triage-dir: plan a unit held on polarity_switching alone as two run units, positive "
                            "and negative, on the same files, each with a derived curated selection written under the "
                            "campaign's handoffs (2026-11-19)")
-    plan.add_argument("--reopen", help="a TSV of done units of a --replan-from campaign to plan again (unit_key, reason_code, "
-                      "evidence_path); needs --triage-dir")
+    plan.add_argument("--reopen", help="a TSV of done units, or single children of units, of a --replan-from campaign "
+                      "to plan again (unit_key, reason_code, evidence_path); needs --triage-dir")
     plan.set_defaults(handler=command_plan)
 
     approve = commands.add_parser("approve", help="record the person's approval of one manifest digest; a manifest "

@@ -686,6 +686,7 @@ class Runner:
         # What the approval recorded of each polarity-split child (its polarity_split_planned event), by unit key.
         self._polarity_split_units: dict[str, dict[str, Any]] | None = None
         self._separation_units: dict[str, dict[str, Any]] | None = None
+        self._selection_classes: dict[str, dict[str, Any]] | None = None
         self._resource_retry_at = None
         self._resource_failures = 0
         self._resource_reason = ''
@@ -1912,14 +1913,28 @@ class Runner:
         purpose = self.campaign["analysis_purpose"]
         attempt = self.ledger.open_attempt(unit["unit_key"], "class", self.stamp(), tool="msdial_catalog_save_class_proposal")
         decision = self.ports.catalog.class_decision(unit["catalog_unit_id"], purpose)
-        if decision.get("proposal_id") != unit["approved_class_digest"]:
+        block = self._class_from_selection(unit)
+        now = str(decision.get("proposal_id") or "") if block is None else curated.class_from_selection_id(
+            unit_id=unit["catalog_unit_id"], purpose=purpose, catalog_proposal_id=str(decision.get("proposal_id") or ""),
+            selection_sha256=str(block.get("selection_sha256") or ""))
+        if now != unit["approved_class_digest"]:
             # A grouping nobody approved: nothing is saved under the approval, and the download the unit's siblings
             # claimed for it is released (_curated_stop). A curated unit's stop is a terminal_refusal in the decision
             # ledger as every other drift stop is (WS0 low, 2026-11-17).
-            drift = {"approved": unit["approved_class_digest"], "now": decision.get("proposal_id")}
+            drift = {"approved": unit["approved_class_digest"], "now": now or None,
+                     **({"catalog_proposal_id": decision.get("proposal_id")} if block is not None else {})}
             return self._curated_stop(unit, "class_digest_changed", drift, step="class",
                                       is_curated=self._is_curated(unit), close_attempt=(attempt, "refused", False, drift))
         self._require("3")
+        if block is not None:
+            # The approved Class is the campaign's own (every file in the one Class All: the selection keeps no sample
+            # the Catalog's Class names). The Catalog cannot save it and is not asked to: the handoff copy carries it,
+            # ratified under this approval, from the next step.
+            self._move(unit, "class_settled", boundary="3", class_kind=str(block["kind"]),
+                       close_attempt=(attempt, "ok", False, {
+                           "proposal_id": now, "kind": block["kind"], "reason": block["reason"], "saved_in_catalog": False,
+                           "catalog_proposal_id": decision.get("proposal_id")}))
+            return True
         ratification = self._class_ratification(unit)
         result = self.ports.catalog.save_class(
             unit_id=unit["catalog_unit_id"], purpose=purpose, kind=decision["kind"], ratification=ratification
@@ -1941,11 +1956,22 @@ class Runner:
         if self._curated_guard(unit, every_unit=True):
             return True
         attempt = self.ledger.open_attempt(unit["unit_key"], "handoff", self.stamp(), tool="msdial_catalog_reanalysis_handoff")
-        result = self.ports.catalog.handoff(unit_id=unit["catalog_unit_id"], class_proposal_id=unit["class_proposal_id"])
+        block = self._class_from_selection(unit)
+        result = self.ports.catalog.handoff(unit_id=unit["catalog_unit_id"],
+                                            class_proposal_id="" if block is not None else unit["class_proposal_id"])
         if result.get("ok") is False:
             self._fail(unit, step="handoff", result=result, retry_state="class_settled", attempt_id=attempt)
             return True
-        record = self.ports.catalog.copy_handoff(result, self.directory / "handoffs" / unit["unit_key"])
+        directory = self.directory / "handoffs" / unit["unit_key"]
+        if block is None:
+            record = self.ports.catalog.copy_handoff(result, directory)
+        else:
+            proposal = curated.selection_class_proposal(
+                block, unit_id=unit["catalog_unit_id"], purpose=self.campaign["analysis_purpose"],
+                sample_ids=[row.get("sample_id") for row in curated.handoff_rows(Path(str(result["handoff_path"])))
+                            if str(row.get("sample_id") or "").strip()],
+                ratification=self._class_ratification(unit), at=self.stamp())
+            record = self.ports.catalog.copy_handoff(result, directory, proposal)
         selection = self._selection(unit)
         checked: dict[str, Any] | None = None
         if selection is not None:
@@ -2784,6 +2810,10 @@ class Runner:
     def _state_splitting(self, unit: dict[str, Any]) -> bool:
         """Split a unit whose headers disagree, under the approval's "split"; the parts wait their turn."""
         self._require("split")
+        refused = self._split_into_an_earlier_run(unit)
+        if refused:
+            self._fail(unit, step="split", result=refused, retry_state="splitting")
+            return True
         attempt = self.ledger.open_attempt(unit["unit_key"], "split", self.stamp(), tool="msdial_split_repository_unit")
         result = self.ports.interactive.split(manifest_path=unit["manifest_path"], authorization_path=self._authorization(unit))
         parts = list(result.get("parts") or [])
@@ -2815,6 +2845,35 @@ class Runner:
             close_attempt=(attempt, "ok", False, {"parts": [item["unit_key"] for item in new_units]}),
         )
         return True
+
+    def _split_into_an_earlier_run(self, unit: Mapping[str, Any]) -> dict[str, Any] | None:
+        """Why a unit in a workspace of its own (a reopened one, <unit_key>@<campaign_id>) is not split, or None.
+
+        Interactive puts each part beside the unit's workspace under the unit's name (<unit_key>-dda), so the parts of a
+        reopened unit go where those of the run it replaces are, and that run's outputs are never changed. The preview
+        says where they would go, before anything is written. A part another campaign made there holds the unit as a
+        contract Interactive does not meet (policy.CONTRACT_REASONS): its raw data stay, for an Interactive that names
+        parts after the workspace. Parts this campaign made are its own."""
+        if self._workspace(unit).name == unit["unit_key"]:
+            return None
+        from .plan import campaign_of  # imported late, as plan.py imports from here
+
+        preview = self.ports.interactive.split_preview(manifest_path=unit["manifest_path"])
+        if preview.get("ok") is False:
+            return dict(preview)
+        if preview.get("already_split"):
+            return None
+        taken = []
+        for part in preview.get("parts") or []:
+            workspace = Path(str(part["workspace"]))
+            made_by = campaign_of(workspace)
+            if (made_by or (workspace / "provenance" / "run-manifest.json").is_file()) and made_by != self.campaign["campaign_id"]:
+                taken.append(f"{workspace.name} (campaign {made_by or 'not on record'})")
+        if not taken:
+            return None
+        return {"ok": False, "reason": "unsupported", "earlier_parts": taken, "detail": (
+            f"Interactive would split this reopened unit into the workspaces of an earlier run: {', '.join(taken)}. "
+            "Nothing is written; an Interactive that names a part's workspace after the unit's own is needed.")}
 
     def _state_split_parent(self, unit: dict[str, Any]) -> bool:
         """The single trigger for a split parent's raw data: once every part has ended."""
@@ -4252,6 +4311,26 @@ class Runner:
             }
         return {field: self._separation_units[key]} if key in self._separation_units else {}
 
+    def _class_from_selection(self, unit: Mapping[str, Any]) -> dict[str, Any] | None:
+        """The Class the approval gave a unit whose selection keeps no declared sample (curated.class_from_selection),
+        as its triage_validated event recorded it in the approval's own transaction, or None for every other unit, whose
+        Class is the Catalog's. A split part's is its parent's."""
+        if self._selection_classes is None:
+            self._selection_classes = {}
+            for event in self.ledger.events("triage_validated"):
+                block = _loads(event["detail_json"]).get(curated.CLASS_FROM_SELECTION)
+                if event["unit_key"] and isinstance(block, Mapping):
+                    self._selection_classes[str(event["unit_key"])] = dict(block)
+        return self._selection_classes.get(unit.get("parent_unit_key") or unit["unit_key"])
+
+    def _class_provenance(self, unit: Mapping[str, Any]) -> dict[str, Any]:
+        """What a run's records say of such a Class, where the Catalog holds no proposal to name: what it is, why, and
+        the Catalog's Class that keeps no sample in the selection. Nothing for every other unit."""
+        block = self._class_from_selection(unit)
+        return {} if block is None else {curated.CLASS_FROM_SELECTION: {
+            **{key: block.get(key) for key in ("kind", "reason", "class_label", "proposal_id", "selection_sha256")},
+            "catalog_proposal_id": (block.get("catalog_class") or {}).get("proposal_id")}}
+
     def _record_run(
         self, unit: Mapping[str, Any], status: str, exit_code: int | None, *, job_id: str | None = None,
         final: bool = True,
@@ -4285,6 +4364,7 @@ class Runner:
             "mztab_path": mztab_path, "mztab_sha256": mztab_sha256,
             "provenance": {
                 **self._separation_provenance(unit),
+                **self._class_provenance(unit),
                 "campaign_id": self.campaign["campaign_id"], "approval_id": self.approval["approval_id"],
                 "manifest_digest": self.campaign["manifest_digest"],
                 "console_sha256": str((self.pins.get("console") or {}).get("binary_sha256") or ""),
@@ -4340,6 +4420,7 @@ class Runner:
         record = {
             "schema": UNIT_RECORD_SCHEMA,
             **self._separation_provenance(unit),
+            **self._class_provenance(unit),
             "campaign_id": self.campaign["campaign_id"],
             "approval_id": self.approval["approval_id"],
             "manifest_digest": self.campaign["manifest_digest"],

@@ -56,7 +56,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
-from . import policy
+from . import curated, policy
 
 RESOURCES_SCHEMA = "msdial-campaign-resources.v1"
 GATE_SCRIPT = Path(__file__).resolve().parents[1] / "verify-run-invariants.py"
@@ -635,6 +635,17 @@ class InteractivePort:
         return {"ok": True, "applied": result.get("applied") is True, "held": result.get("held"),
                 "disposition": result.get("disposition")}
 
+    def split_preview(self, *, manifest_path: str) -> dict[str, Any]:
+        """The parts a split of the unit would make ({analysis_unit_id, workspace, ...} each), as Interactive's
+        plan_acquisition_split describes them; nothing is written."""
+        function = getattr(self.rr, "plan_acquisition_split", None)
+        if function is None:
+            return {"ok": False, "reason": "unsupported", "detail": "Interactive has no plan_acquisition_split."}
+        try:
+            return {"ok": True, **function(Path(manifest_path))}
+        except Exception as error:  # noqa: BLE001
+            return _exception_result(error, "plan_acquisition_split")
+
     def split(self, *, manifest_path: str, authorization_path: str) -> dict[str, Any]:
         return self._call(
             "msdial_split_repository_unit", manifest_path=manifest_path, confirmed=False,
@@ -1034,13 +1045,17 @@ def decide_class(catalog: Any, unit_id: str, purpose: str) -> dict[str, Any]:
     }
 
 
-def copy_handoff(response: Mapping[str, Any], destination: Path) -> dict[str, Any]:
+def copy_handoff(response: Mapping[str, Any], destination: Path,
+                 class_proposal: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Copy a Catalog handoff and its sidecars into the campaign, and point the copy at the copies.
 
     The Catalog rewrites catalog-data\\handoffs\\<unit>.json and its sidecars on every call, so the file
     Interactive reads later must be the campaign's own copy of what was approved (review
     contradiction 16). Returns the copy's path and the sha256 of every original and copy.
-    """
+
+    `class_proposal` is the campaign's own Class for a unit whose selection keeps no declared sample
+    (curated.selection_class_proposal): the Catalog holds none for it, so its handoff was taken with none, and the
+    copy alone carries it (curated.handoff_with_class). handoff.original.json keeps the Catalog's bytes."""
     destination.mkdir(parents=True, exist_ok=True)
     original = Path(str(response["handoff_path"]))
     data = original.read_bytes()
@@ -1064,6 +1079,9 @@ def copy_handoff(response: Mapping[str, Any], destination: Path) -> dict[str, An
         shutil.copyfile(source, target)
         payload[key] = str(target.resolve())
         record["sidecars"][key] = {"original_sha256": sha256_file(source), "copy_sha256": sha256_file(target)}
+    if class_proposal is not None:
+        payload = curated.handoff_with_class(payload, class_proposal)
+        record["class_proposal"] = {"proposal_id": class_proposal["proposal_id"], "written_by": "campaign"}
     copy = write_json_atomic(destination / "handoff.json", payload)
     record["copy_path"] = str(copy.resolve())
     record["copy_sha256"] = sha256_file(copy)
@@ -1177,8 +1195,9 @@ class CatalogPort:
         result['provenance'] = json.loads(result.pop('provenance_json') or '{}')
         return result
 
-    def copy_handoff(self, response: Mapping[str, Any], destination: Path) -> dict[str, Any]:
-        return copy_handoff(response, destination)
+    def copy_handoff(self, response: Mapping[str, Any], destination: Path,
+                     class_proposal: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        return copy_handoff(response, destination, class_proposal)
 
     def lock(self, approval_id: str, campaign_id: str) -> dict[str, Any]:
         """Hold the catalog for the campaign; release a lock this approval left when its runner died."""

@@ -495,8 +495,8 @@ def synthetic_record(path: Path, triage: dict, *, listing_rows: list[tuple[str, 
 
 def curated_world(root: Path, units: dict[str, dict], *, groups: dict | None = None) -> campaign_fakes.World:
     """A World whose approved manifest plans `units` (unit key: {catalog, child, workspace, folder, record, handoff_sha256})
-    from triage files. Each triage is made from the handoff the fake Catalog writes for its unit (its sha256, unless
-    handoff_sha256 names another), keeps two rows, and is ready; `record` writes its decision record with an archive
+    from triage files (`planned`, a function of the manifest's unit, gives it further fields). Each triage is made from
+    the handoff the fake Catalog writes for its unit (its sha256, unless handoff_sha256 names another), keeps two rows, and is ready; `record` writes its decision record with an archive
     listing beside it, as the framework does. The planned selection_sha256 is msdial-selection-canonical.v1 over the
     listing the record binds, as the plan computes it."""
     folder = root / "triage" / "ACC1"
@@ -552,6 +552,8 @@ def curated_world(root: Path, units: dict[str, dict], *, groups: dict | None = N
                 "validator": {"script_sha256": "v" * 64, "verdict": "pass", "report_sha256": "r" * 64},
             },
         })
+        if item.get("planned"):
+            planned[-1].update(item["planned"](planned[-1]))
     catalog_units = {key: item.get("catalog", key) for key, item in units.items()}
     return campaign_fakes.World(root, list(units), manifest={"units": planned}, catalog_units=catalog_units,
                                 download_groups=groups, handoff_rows=rows_of)
@@ -1501,7 +1503,8 @@ class PlanContrastTests(_Root):
         decisions["AN004454"] = {"kind": "proposal", "assignments": [[row["sample_id"], "Treated"] for row in docs["AN004454"]["rows"]]
                                  + [["dropped-sample-1", "Control"], ["dropped-sample-2", "Control"]]}
         excluded: list[dict] = []
-        kept, _entries, record = plan._plan_from_triage(triage_root, remaining, decisions, excluded, lambda _message: None)
+        kept, _entries, record = plan._plan_from_triage(triage_root, remaining, decisions, excluded, lambda _message: None,
+                                                        analysis_purpose="annotation")
         self.assertEqual(sorted(unit["unit_id"] for unit in kept), ["AN004455", "AN004456", "AN004457"])
         reasons = {item["unit_id"]: item for item in excluded}
         self.assertEqual(reasons["AN004454"]["reason"], curated.CLASS_CONTRAST_LOST)
