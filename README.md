@@ -622,6 +622,21 @@ campaign, a verified build of a pinned pair). PKH-1 FAILs a threshold that only
 a diagnostic marked superseded by the switch, or one whose representative file
 is no current input, produced.
 
+Runs of kept rows and added members (2026-12-28). A curated selection may hold
+archive files no Catalog row names (pooled QC, blanks, MS/MS runs). Interactive
+0.5.90 runs them beside the kept rows; earlier versions recorded them and never
+read them, and every count of the gate agreed, because the declared inputs were
+the admitted files. INP-1 now compares the kept rows and admitted members with
+the files the accepted selection names (the triage the run names, by its
+sha256) and WARNs, naming the files and the version, where they differ. CLS-2
+joins an approved sample to its file where the id is the file's name as R's
+`make.names` writes it (`7-std` as `X7.std`), only for what every other rule
+left over on both sides and only one to one within the run, and its detail says
+so. CLS-3 passes a campaign's own abstention
+(`no_declared_class_in_selection`) where the run's selection and the recorded
+counts bear it out, and FAILs it otherwise. ORD-1 WARNs where an order is
+declared for some of the files only.
+
 The user's decision of 2026-11-04 adds a second rule,
 `wiff_first_for_dda_2026_11_04` (Interactive 0.5.58). The verification campaigns
 V6, V7 and V8 ran MPST000048 three times. Its multi-file .wiff2 production run
