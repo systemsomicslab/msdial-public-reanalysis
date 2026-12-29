@@ -235,6 +235,10 @@ NOT_REPLANNED = frozenset({"done", "split_done", "downloading", "diagnosing", "r
 REOPENABLE = frozenset({"done", "split_done", "invalidated_after_done"})
 # A child of a triaged unit (<unit_id>-<child_key>, a polarity-split child included) is reopened by its own key, alone:
 # its siblings are planned as they would be without it (reopened_children, 2026-12-28).
+# The name Interactive gives a part of a unit it splits by the raw headers, after the unit's key: the acquisition mode,
+# "im" for ion mobility and the polarity where the inputs differ in it (its _split_part_id). The part's workspace lies
+# beside the unit's under that name, whatever the unit's own workspace is called.
+SPLIT_PART = re.compile(r"-(?:dda|dia|aif)(?:-im)?(?:-(?:pos|neg))?", re.IGNORECASE)
 # Planning from triage files (plan --triage-dir) leaves a unit out for these too (curated.EXCLUSION_REASONS).
 TRIAGE_EXCLUSION_REASONS = curated.EXCLUSION_REASONS
 # plan --download-only-held (the author's decision of 2026-11-19), as the manifest and the summary state it.
@@ -439,6 +443,69 @@ def replan_states(workspace_root: Path, campaign_ids: Iterable[str]) -> dict[str
     return result
 
 
+def campaign_order(workspace_root: Path, campaign_ids: Iterable[str]) -> list[str]:
+    """The campaigns in the order of their approvals, the latest last; in the order given where the time of any is not
+    known. Read-only."""
+    given = [str(item) for item in campaign_ids]
+    times = {}
+    for campaign_id in given:
+        path = Path(workspace_root) / "_campaigns" / campaign_id / "ledger.sqlite"
+        try:
+            connection = sqlite3.connect(f"file:{path.as_posix()}?mode=ro", uri=True)
+            try:
+                row = connection.execute("SELECT approved_at FROM approval").fetchone()
+            finally:
+                connection.close()
+            times[campaign_id] = policy.parse_iso(row[0]) if row else None
+        except (sqlite3.Error, ValueError, TypeError):
+            times[campaign_id] = None
+    if any(value is None for value in times.values()):
+        return given
+    return sorted(given, key=lambda item: times[item])
+
+
+def split_parts(names: Iterable[str], key: str) -> list[str]:
+    """Those of `names` (workspace folders, or unit keys) that are parts Interactive split unit `key` into."""
+    return sorted(name for name in names if name.startswith(key) and SPLIT_PART.fullmatch(name[len(key):]))
+
+
+def planned_again(folder: Path, key: str) -> list[tuple[str, str]]:
+    """[(workspace, campaign)] of the workspaces of their own that reopened runs of `key` have in an accession's folder:
+    <key>@<campaign>, by the campaign that made it, else by its name (the runner writes its authorization there later)."""
+    if not folder.is_dir():
+        return []
+    return sorted((entry.name, campaign_of(entry) or entry.name[len(key) + 1:]) for entry in folder.iterdir()
+                  if entry.name.startswith(key + "@") and entry.is_dir())
+
+
+def elsewhere(folder: Path, key: str, replan: Mapping[str, Mapping[str, str]] | None, reopened: bool) -> tuple[str, str | None, str]:
+    """(campaign, its state of `key` or None, the words) of a campaign that planned `key` again into a workspace of its
+    own and may still run it, or whose finished run stands; ("", None, "") where none does. The first workspace of a unit
+    names only the campaign that made it: one that --replan-from does not name may be live, and two would run one unit."""
+    for workspace, campaign in planned_again(folder, key):
+        state = (replan or {}).get(campaign, {}).get(key)
+        if state is None:
+            return campaign, None, (f"planned again by campaign {campaign} (workspace {workspace}), "
+                                    + ("which does not know the unit" if campaign in (replan or {})
+                                       else "which --replan-from does not name: it may be running"))
+        if state in NOT_REPLANNED - (REOPENABLE if reopened else frozenset()):
+            return campaign, state, f"planned again by campaign {campaign} (workspace {workspace}), where the unit is {state}"
+    return "", None, ""
+
+
+def earlier_runs(folder: Path, key: str, unit_id: str, replan: Mapping[str, Mapping[str, str]] | None,
+                 order: Iterable[str] | None = None) -> list[dict[str, Any]]:
+    """Every --replan-from campaign that had `key`, in `order` (the latest last): its state, and the workspace of its run
+    where it is still there. A child no campaign had gives its unit's."""
+    order = list(order if order is not None else replan or {})
+    name = next((item for item in (key, unit_id) if any(item in (replan or {}).get(campaign, {}) for campaign in order)), "")
+    own = campaign_of(folder / name) if name and (folder / name).is_dir() else None
+    again = {campaign: workspace for workspace, campaign in planned_again(folder, name)} if name else {}
+    return [{"campaign_id": campaign, "state": replan[campaign][name], "unit_key": name,
+             "workspace": again.get(campaign) or (name if own == campaign else None)}
+            for campaign in order if name in (replan or {}).get(campaign, {})]
+
+
 def workspace_root_cautions(workspace_root: str | Path, environment: Mapping[str, str] | None = None) -> list[str]:
     """Where the workspace root lies that the project keeps no campaign data (C:, the user profile, a temporary
     folder), as the summary a person approves says it (review 2). The runner refuses a relative root, a network or
@@ -485,12 +552,16 @@ def workspace_exclusion(
     """preexisting_workspace, campaign_workspace or None for this unit's workspace, with what was found.
 
     The unit's own workspace and its split parts' (<unit>-<part>): a run of the unit would make them
-    again, and a part's id is its parent's with the part's key appended.
+    again, and a part's id is its parent's with the part's key appended. And the workspaces a later campaign
+    planned the unit again into (<unit>@<campaign>, elsewhere).
     """
     accession = workspace_root / str(unit["repository"]) / str(unit["accession"])
     if not accession.is_dir():
         return None, ""
     unit_id = str(unit["unit_id"])
+    _campaign, _state, said = elsewhere(accession, unit_id, replan, unit_id in (reopen or {}))
+    if said:
+        return "campaign_workspace", said
     foreign = sorted(
         entry.name for entry in accession.iterdir()
         if entry.is_dir() and (entry.name == unit_id or entry.name.startswith(unit_id + "-")) and not campaign_of(entry)
@@ -2354,6 +2425,11 @@ def build_manifest(
                                         workspace_root=workspace_root, exclusions=excluded)
     for order_index, unit in enumerate(units):
         unit["order_index"] = order_index
+    if reopen:
+        order = campaign_order(workspace_root, replan or {})
+        for unit in units:
+            if "reopened_from" in unit:
+                unit["reopened_from"] = _reopened_from(unit, workspace_root, replan, order)
     planned_keys = {str(unit.get("unit_key", unit["unit_id"])) for unit in units}
     # A child is planned, or left out with the reason (its own, or its whole unit's); one that is neither is a child this
     # plan's triage does not make, and nothing would run in its place without a word.
@@ -2361,6 +2437,7 @@ def build_manifest(
         item.get("unit_key") == key or (item["unit_id"] == parent and not item.get("unit_key")) for item in excluded)]
     if no_child:
         raise PlanError(f"--reopen names children the triage of their unit does not make: {', '.join(no_child[:10])}.")
+    not_again = _reopen_not_planned(reopen, child_reopen, excluded)
     used_groups = []
     for group in group_order:
         item = groups[group]
@@ -2454,7 +2531,38 @@ def build_manifest(
         # The done units planned again, each with its reason and evidence (plan --reopen).
         **({"reopened": [{"unit_key": key, **dict(item)} for key, item in sorted((reopen or {}).items())
                          if key in planned_keys | included_ids]} if reopen else {}),
+        # The keys --reopen names that are not planned again, each with why: nothing runs in their place.
+        **({"reopen_not_planned": not_again} if not_again else {}),
     }
+
+
+def _reopen_not_planned(reopen: Mapping[str, Any] | None, children: Mapping[str, str],
+                        excluded: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """What --reopen names and the plan leaves out: the key itself, its whole unit (`children`, reopened_children), or a
+    child of a unit it names, each with the reason and the detail its exclusion gives."""
+    found = {}
+    for key in sorted(reopen or {}):
+        for item in excluded:
+            own = str(item.get("unit_key") or "")
+            if own == key or str(item["unit_id"]) == children.get(key, key) and (not own or key not in children):
+                found[own or key] = {"unit_key": own or key, "reason": item["reason"], "detail": str(item.get("detail") or "")}
+    return [found[key] for key in sorted(found)]
+
+
+def _reopened_from(unit: Mapping[str, Any], workspace_root: Path, replan: Mapping[str, Mapping[str, str]] | None,
+                   order: Iterable[str]) -> dict[str, Any]:
+    """A reopened unit's origin: every earlier run of it on record (earlier_runs), and as campaign_id, state and workspace
+    the one it replaces, the latest that ended done (REOPENABLE) - else the latest, else the origin as it was found. With
+    the parts an earlier run was split into, which a second split by the raw headers would write into: the runner holds
+    the unit before that (machine._state_splitting)."""
+    folder = Path(workspace_root) / str(unit["repository"]) / str(unit["accession"])
+    key = str(unit.get("unit_key", unit["unit_id"]))
+    runs = earlier_runs(folder, key, str(unit["unit_id"]), replan, order)
+    replaced = next((item for item in reversed(runs) if item["state"] in REOPENABLE), runs[-1] if runs else None)
+    parts = split_parts((entry.name for entry in folder.iterdir() if entry.is_dir()), key) if folder.is_dir() else []
+    return {**unit["reopened_from"],
+            **({name: replaced[name] for name in ("campaign_id", "state", "workspace")} if replaced else {}),
+            "earlier_runs": runs, **({"earlier_parts": parts} if parts else {})}
 
 
 def _plan_from_triage(
@@ -2651,7 +2759,9 @@ def _curated_units(
     is <unit_key>@<campaign_id>, so the outputs of the run it replaces stay as they are. --reopen names the unit, and
     every child of it is planned again, or one child by its own key, and only that one is; the others are planned or left
     out as they would be without it. A child reopened by its own key is left out all the same while a campaign has a job
-    running for it, or where its workspace was made by a campaign --replan-from does not name."""
+    running for it, or where its workspace was made by a campaign --replan-from does not name. Any child is, reopened or
+    not, where another campaign planned it again (elsewhere); and a reopened one whose earlier run the raw headers split,
+    since Interactive would write the new parts into the earlier ones' workspaces (SPLIT_PART)."""
     out = []
     for entry in entries:
         child = entry["child"]
@@ -2662,9 +2772,9 @@ def _curated_units(
         alone = (reopen or {}).get(key) if key != str(unit["unit_id"]) else None
         reopened = alone or whole
         prior = None
-        if key != str(unit["unit_id"]) and workspace_root is not None:
-            own = workspace_root / str(unit["repository"]) / str(unit["accession"]) / key
-            prior = campaign_of(own) if own.is_dir() else None
+        folder = None if workspace_root is None else workspace_root / str(unit["repository"]) / str(unit["accession"])
+        if key != str(unit["unit_id"]) and folder is not None:
+            prior = campaign_of(folder / key) if (folder / key).is_dir() else None
         if key != str(unit["unit_id"]):
             completed = next(((campaign, states[key]) for campaign, states in (replan or {}).items()
                               if states.get(key) in NOT_REPLANNED), None)
@@ -2673,12 +2783,22 @@ def _curated_units(
             busy = next(((campaign, states[key]) for campaign, states in (replan or {}).items()
                          if states.get(key) in NOT_REPLANNED - REOPENABLE), None)
             left_out = (busy or foreign) if alone else (completed or foreign) and not whole
+            campaign, state = (busy if alone else completed) or (prior, prior_state)
+            detail = (f"Child {key} was made by campaign {campaign}, where the unit is {state}"
+                      if state is not None else f"Child {key} was made by campaign {campaign}")
+            if not left_out and folder is not None:
+                campaign, state, said = elsewhere(folder, key, replan, bool(reopened))
+                left_out, detail = bool(said), f"Child {key} was {said}"
+            if not left_out and reopened:
+                left_out, campaign, parts = _split_before(folder, key, replan)
+                state = (replan or {}).get(campaign or "", {}).get(key)
+                detail = (f"Child {key} was split by its raw headers in " + (f"campaign {campaign}" if campaign else "an earlier run")
+                          + (f" into {', '.join(parts)}" if parts else "")
+                          + ". Interactive names a part's workspace after the unit, never after the unit's new workspace, so "
+                          "a second split would write into those of the earlier run")
             if left_out:
                 if exclusions is None:
                     raise PlanError(f"Child {key} cannot be skipped without an exclusions collector.")
-                campaign, state = (busy if alone else completed) or (prior, prior_state)
-                detail = (f"Child {key} was made by campaign {campaign}, where the unit is {state}"
-                          if state is not None else f"Child {key} was made by campaign {campaign}")
                 exclusions.append({**_exclusion(unit, ["campaign_workspace"],
                     detail=detail),
                     "unit_key": key, "campaign_id": campaign})
@@ -2727,6 +2847,21 @@ def _curated_units(
                                      **dict(reopened)}
         out.append(item)
     return out
+
+
+def _split_before(folder: Path | None, key: str,
+                  replan: Mapping[str, Mapping[str, str]] | None) -> tuple[bool, str | None, list[str]]:
+    """(whether Interactive split an earlier run of `key` by the raw headers, its campaign where known, its parts): by the
+    workspaces of parts beside its own, by its parts in a named campaign, or by its state there."""
+    found: dict[str, str | None] = {}
+    if folder is not None and folder.is_dir():
+        found = {name: campaign_of(folder / name)
+                 for name in split_parts((entry.name for entry in folder.iterdir() if entry.is_dir()), key)}
+    ended = None
+    for campaign, states in (replan or {}).items():
+        found.update({name: found.get(name) or campaign for name in split_parts(states, key)})
+        ended = campaign if states.get(key) == "split_done" else ended
+    return bool(found or ended), ended or next((made_by for made_by in found.values() if made_by), None), sorted(found)
 
 
 def _fragmentation_entry(reading: Mapping[str, Any]) -> dict[str, Any]:
@@ -3442,7 +3577,8 @@ def curated_selection_text(manifest: Mapping[str, Any]) -> list[str]:
     kept and dropped, by reason, with every flag, so the digest a person approves covers the triage itself."""
     triage = manifest.get("triage")
     reopened = manifest.get("reopened") or []
-    if not isinstance(triage, Mapping) and not reopened:
+    not_again = manifest.get("reopen_not_planned") or []
+    if not isinstance(triage, Mapping) and not reopened and not not_again:
         return []
     lines = []
     if isinstance(triage, Mapping):
@@ -3482,9 +3618,20 @@ def curated_selection_text(manifest: Mapping[str, Any]) -> list[str]:
                              f"{(alone.get('catalog_class') or {}).get('proposal_id')} is not saved or changed; approving "
                              f"this digest approves the one Class {alone.get('class_label')} for this unit")
     for item in reopened:
+        origins = [unit["reopened_from"] for unit in manifest.get("units") or [] if unit.get("reopened_from")
+                   and item.get("unit_key") in (unit["unit_id"], unit.get("unit_key"))]
+        replaced = sorted({f"campaign {origin.get('campaign_id')} ({origin.get('workspace') or 'its workspace is not there'})"
+                           for origin in origins if origin.get("earlier_runs")})
+        parts = sorted({part for origin in origins for part in origin.get("earlier_parts") or []})
         lines.append(f"  REOPENED {item.get('unit_key')}: a done unit planned again ({item.get('reason_code')}, evidence "
                      f"{Path(str(item.get('evidence_path') or '')).name} sha256 {str(item.get('evidence_sha256'))[:12]}), into "
-                     "a workspace of its own; the earlier outputs are left as they are")
+                     "a workspace of its own; the earlier outputs are left as they are"
+                     + (f"; it replaces the run of {', '.join(replaced)}" if replaced else "")
+                     + (f"; an earlier run was split into {', '.join(parts)}, and the runner holds this one if its raw headers "
+                        "would split it into the same" if parts else ""))
+    for item in not_again:
+        lines.append(f"  REOPEN NOT PLANNED {item.get('unit_key')}: {item.get('reason')}: {item.get('detail') or 'no detail'}. "
+                     "Nothing runs in its place")
     return lines
 
 

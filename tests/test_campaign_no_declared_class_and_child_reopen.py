@@ -17,6 +17,7 @@ Synthetic names and the public accession names of the eval fixtures only. Nothin
 from __future__ import annotations
 
 import json
+import sqlite3
 import sys
 import unittest
 from pathlib import Path
@@ -416,6 +417,130 @@ class ReopenOneChildTests(_Plan):
         self.assertNotIn(a, {item["unit_key"] for item in manifest["units"]})
         self.assertIn("not-named", next(item for item in manifest["exclusions"] if item.get("unit_key") == a)["detail"])
 
+    def folder(self, name: str, campaign: str | None) -> Path:
+        """A workspace of ACCESSION as `campaign` leaves it, or without its authorization copy."""
+        folder = self.workspace_root / "metabolomics_workbench" / ACCESSION / name / "provenance"
+        folder.mkdir(parents=True, exist_ok=True)
+        if campaign is not None:
+            (folder / "campaign-authorization.json").write_text(json.dumps(
+                {"schema": plan.AUTHORIZATION_SCHEMA, "campaign_id": campaign}), encoding="utf-8")
+        return folder.parent
+
+    def left(self, manifest: dict, key: str) -> dict:
+        self.assertNotIn(key, {item["unit_key"] for item in manifest["units"]})
+        return next(item for item in manifest["exclusions"] if (item.get("unit_key") or item["unit_id"]) == key)
+
+    def test_what_another_live_campaign_planned_again_is_not_planned_a_second_time(self) -> None:
+        # stageB reopened the child into <key>@stageB and runs it now. Its approval is not revoked, so --replan-from cannot
+        # name it, and the child's first workspace still says the earlier campaign.
+        a = f"{UNITS[0]}-a"
+        triage = self.children({"a": "done", "b": "done"})
+        replan = plan.replan_states(self.workspace_root, ["test-campaign"])
+        for campaign in ("stageB", None):  # with the authorization copy, and before the runner wrote it
+            with self.subTest(campaign=campaign):
+                self.folder(f"{a}@stageB", campaign)
+                left = self.left(self.manifest(triage, replan=replan, reopen=self.reopen(a)), a)
+                self.assertEqual((left["reason"], left["campaign_id"]), ("campaign_workspace", "stageB"))
+                self.assertIn(f"{a}@stageB", left["detail"])
+        # The same key once stageB is revoked and named: running there is left out, done there is planned again.
+        for state, planned in (("running", False), ("done", True), ("failed", True)):
+            manifest = self.manifest(triage, replan={**replan, "stageB": {a: state}}, reopen=self.reopen(a))
+            self.assertEqual(a in {item["unit_key"] for item in manifest["units"]}, planned, state)
+        # Without --reopen a child that ended done there stays done, though its first run failed.
+        manifest = self.manifest(triage, replan={"test-campaign": {a: "failed"}, "stageB": {a: "done"}})
+        self.assertIn("stageB", self.left(manifest, a)["detail"])
+
+    def test_a_whole_unit_another_live_campaign_planned_again_is_left_out_too(self) -> None:
+        unit = UNITS[1]
+        triage = base.write_triage(self.root)
+        self.folder(unit, "test-campaign")
+        self.folder(f"{unit}@stageB", "stageB")
+        done = {"test-campaign": {unit: "done"}}
+        left = self.left(self.manifest(triage, replan=done, reopen=self.reopen(unit)), unit)
+        self.assertEqual((left["reason"], left["detail"].count("stageB")), ("campaign_workspace", 2), left["detail"])
+        manifest = self.manifest(triage, replan={**done, "stageB": {unit: "done"}}, reopen=self.reopen(unit))
+        self.assertEqual(next(item for item in manifest["units"] if item["unit_id"] == unit)["workspace_name"], f"{unit}@again")
+        # Not reopened: planned again after a failure, never beside the run that replaced it.
+        failed = {"test-campaign": {unit: "failed"}}
+        self.assertIn("stageB", self.left(self.manifest(triage, replan=failed), unit)["detail"])
+        self.assertIn("stageB", self.left(self.manifest(triage, replan={**failed, "stageB": {unit: "done"}}), unit)["detail"])
+
+    def test_a_key_that_is_not_planned_again_is_named_with_the_reason(self) -> None:
+        a, b = f"{UNITS[0]}-a", f"{UNITS[0]}-b"
+        triage = self.children({"a": "done", "b": "done"})
+        replan = plan.replan_states(self.workspace_root, ["test-campaign"])
+        manifest = self.manifest(triage, replan={**replan, "later": {a: "running"}}, reopen=self.reopen(a, b))
+        self.assertEqual([item["unit_key"] for item in manifest["reopened"]], [b])
+        self.assertEqual([(item["unit_key"], item["reason"]) for item in manifest["reopen_not_planned"]], [(a, "campaign_workspace")])
+        text = plan.summary_text(manifest, "sha256:" + "0" * 64)
+        said = next(line for line in text.splitlines() if f"REOPEN NOT PLANNED {a}" in line)
+        self.assertIn("campaign later, where the unit is running", said)
+        self.assertNotIn(f"REOPENED {a}", text)
+        # Left out with its whole unit, for the other child's Class: the key asked for is named all the same.
+        docs = json.loads((triage / ACCESSION / f"{UNITS[0]}.json").read_text(encoding="utf-8"))
+        half = set(docs["children"][0]["member_paths"])
+        labels = {str(row["sample_id"]): "Treated" if row["member_path"] in half else "Control" for row in docs["rows"]}
+        manifest = self.manifest(triage, {UNITS[0]: declared(UNITS[0], labels)}, replan=replan, reopen=self.reopen(a))
+        self.assertEqual([(item["unit_key"], item["reason"]) for item in manifest["reopen_not_planned"]], [(a, curated.CLASS_CONTRAST_LOST)])
+        self.assertIn(f"REOPEN NOT PLANNED {a}: {curated.CLASS_CONTRAST_LOST}", plan.summary_text(manifest, "sha256:" + "0" * 64))
+        self.assertNotIn("reopen_not_planned", self.manifest(triage, replan=replan, reopen=self.reopen(b)))
+
+    def test_every_earlier_run_is_on_record_and_the_latest_done_one_is_replaced(self) -> None:
+        a = f"{UNITS[0]}-a"
+        triage = self.children({"a": "done", "b": "done"})
+        self.folder(f"{a}@stageB", "stageB")
+        self.folder(f"{a}@stageC", "stageC")
+        replan = {**plan.replan_states(self.workspace_root, ["test-campaign"]), "stageB": {a: "done"}, "stageC": {a: "failed"}}
+        manifest = self.manifest(triage, replan=replan, reopen=self.reopen(a))
+        origin = next(item for item in manifest["units"] if item["unit_key"] == a)["reopened_from"]
+        self.assertEqual((origin["campaign_id"], origin["state"], origin["workspace"]), ("stageB", "done", f"{a}@stageB"))
+        self.assertEqual(origin["earlier_runs"], [
+            {"campaign_id": "test-campaign", "state": "done", "unit_key": a, "workspace": a},
+            {"campaign_id": "stageB", "state": "done", "unit_key": a, "workspace": f"{a}@stageB"},
+            {"campaign_id": "stageC", "state": "failed", "unit_key": a, "workspace": f"{a}@stageC"}])
+        said = next(line for line in plan.summary_text(manifest, "sha256:" + "0" * 64).splitlines() if f"REOPENED {a}" in line)
+        self.assertIn(f"replaces the run of campaign stageB ({a}@stageB)", said)
+
+    def test_the_order_of_the_earlier_runs_is_that_of_their_approvals(self) -> None:
+        for index, name in enumerate(("late", "early")):
+            folder = self.workspace_root / "_campaigns" / name
+            folder.mkdir(parents=True)
+            book = sqlite3.connect(folder / "ledger.sqlite")
+            with book:
+                book.execute("CREATE TABLE approval(approved_at TEXT)")
+                book.execute("INSERT INTO approval VALUES (?)", (f"2026-12-{20 - index:02d}T00:00:00+00:00",))
+            book.close()
+        self.assertEqual(plan.campaign_order(self.workspace_root, ["late", "early"]), ["early", "late"])
+        self.assertEqual(plan.campaign_order(self.workspace_root, ["late", "no-ledger", "early"]), ["late", "no-ledger", "early"],
+                         "the order given, where one approval's time is not known")
+
+    def test_a_child_its_headers_split_before_is_not_planned_again(self) -> None:
+        # Interactive names a part's workspace <unit>-<mode> beside the unit's: a second split would write into the first's.
+        a = f"{UNITS[0]}-a"
+        triage = self.children({"a": "split_done", "b": "done"})
+        replan = plan.replan_states(self.workspace_root, ["test-campaign"])
+        left = self.left(self.manifest(triage, replan=replan, reopen=self.reopen(a)), a)
+        self.assertIn("split", left["detail"])
+        done = {"test-campaign": {**replan["test-campaign"], a: "done"}}
+        self.folder(f"{a}-ddax", "test-campaign")
+        self.assertIn(a, {item["unit_key"] for item in self.manifest(triage, replan=done, reopen=self.reopen(a))["units"]}, "no part")
+        self.folder(f"{a}-dda-neg", "test-campaign")
+        manifest = self.manifest(triage, replan=done, reopen=self.reopen(a))
+        self.assertIn(f"{a}-dda-neg", self.left(manifest, a)["detail"])
+        self.assertEqual([item["unit_key"] for item in manifest["reopen_not_planned"]], [a])
+
+    def test_a_whole_unit_whose_earlier_run_was_split_is_planned_and_says_so(self) -> None:
+        # Stage 4 planned 29 such units again from their triage, which gives each one polarity; the runner holds one whose
+        # headers split it a second time (SplitIntoAnEarlierRunTests).
+        unit = UNITS[1]
+        triage = base.write_triage(self.root)
+        self.folder(unit, "test-campaign")
+        self.folder(f"{unit}-dda-neg", "test-campaign")
+        manifest = self.manifest(triage, replan={"test-campaign": {unit: "split_done"}}, reopen=self.reopen(unit))
+        self.assertEqual(next(item for item in manifest["units"] if item["unit_id"] == unit)["reopened_from"]["earlier_parts"],
+                         [f"{unit}-dda-neg"])
+        self.assertIn(f"split into {unit}-dda-neg", plan.summary_text(manifest, "sha256:" + "0" * 64))
+
     def test_a_child_the_triage_does_not_make_is_refused(self) -> None:
         triage = self.children({"a": "done", "c": "done"})
         replan = plan.replan_states(self.workspace_root, ["test-campaign"])
@@ -427,6 +552,40 @@ class ReopenOneChildTests(_Plan):
     def test_the_longest_unit_id_that_fits_is_the_childs_unit(self) -> None:
         self.assertEqual(plan.reopened_children({"u-1-a": {}, "u-1": {}, "u-": {}, "x": {}}, ["u", "u-1"]),
                          ({"u-1-a": "u-1"}, ["u-", "x"]))
+
+
+class SplitIntoAnEarlierRunTests(base._Root):
+    """A reopened unit whose raw headers split it: Interactive puts the parts beside its workspace under the unit's name."""
+
+    def world(self, workspace: str) -> campaign_fakes.World:
+        world = base.curated_world(self.root, {"u1": {"workspace": workspace}})
+        world.scripts["u1"] = campaign_fakes.UnitScript(disposition="split", split_modes=("DDA", "AIF"))
+        return world
+
+    def earlier_part(self, world: campaign_fakes.World, campaign: str) -> Path:
+        first = world.workspace_root / "metabolights" / world.units[0]["accession"] / "u1-DDA" / "provenance"
+        first.mkdir(parents=True)
+        (first / "run-manifest.json").write_text('{"status": "mztab_validated"}', encoding="utf-8")
+        (first / "campaign-authorization.json").write_text(json.dumps(
+            {"schema": plan.AUTHORIZATION_SCHEMA, "campaign_id": campaign}), encoding="utf-8")
+        return first
+
+    def test_a_part_of_an_earlier_run_is_never_written_into(self) -> None:
+        world = self.world("u1@c2")
+        first = self.earlier_part(world, "earlier")
+        before = {path.name: path.read_bytes() for path in first.iterdir()}
+        world.run()
+        unit = base.unit_row(world, "u1")
+        self.assertNotIn("split", [name for name, _arguments in world.interactive.calls])
+        self.assertEqual({path.name: path.read_bytes() for path in first.iterdir()}, before)
+        self.assertEqual((unit["state"], unit["raw_disposition"], unit["failures"]), ("contract_held", "present", 0))
+        self.assertIn("u1-DDA (campaign earlier)", base.events(world, "contract_held")[0]["detail"]["detail"])
+
+    def test_a_reopened_unit_with_no_earlier_part_is_split_as_before(self) -> None:
+        world = self.world("u1@c2")
+        world.run()
+        self.assertEqual(base.unit_row(world, "u1")["state"], "split_done")
+        self.assertEqual(base.unit_row(world, "u1-DDA")["state"], "done")
 
 
 if __name__ == "__main__":

@@ -904,6 +904,15 @@ class FakeInteractive:
             self._update(manifest_path, lambda manifest: manifest["campaign_disposition"].update(applied=True))
         return {"ok": True, "applied": script.classify_applies, "held": None, "disposition": script.disposition}
 
+    def split_preview(self, *, manifest_path: str) -> dict[str, Any]:
+        """plan_acquisition_split: the parts a split would make, each beside the unit's workspace under the unit's name."""
+        parent = self.store.read(manifest_path) or {}
+        unit = parent["project"]["analysis_unit_id"]
+        self.calls.append(("split_preview", {"manifest_path": manifest_path}))
+        return {"ok": True, "already_split": parent.get("status") == "split_by_acquisition", "blockers": [],
+                "parts": [{"analysis_unit_id": f"{unit}-{mode}", "workspace": str(Path(parent["workspace"]).parent / f"{unit}-{mode}")}
+                          for mode in self.world.scripts[unit].split_modes]}
+
     def split(self, *, manifest_path: str, authorization_path: str) -> dict[str, Any]:
         self.calls.append(("split", {"manifest_path": manifest_path}))
         parent = self.store.read(manifest_path) or {}

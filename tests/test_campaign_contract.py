@@ -99,6 +99,8 @@ REPOSITORY_FUNCTIONS = {
     "live_run_attempt": {"manifest_path"},
     "lease_owner_state": {"manifest"},
     "classify_preflight": {"manifest_path", "campaign_authorization_path"},
+    # Where a split would put its parts, before it is written (a reopened unit's, 2026-12-29).
+    "plan_acquisition_split": {"manifest_path"},
     "disposition_hold": {"manifest"},
     "pre_claim_downloads": {"workspace_root", "units"},
 }

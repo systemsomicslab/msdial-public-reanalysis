@@ -2810,6 +2810,10 @@ class Runner:
     def _state_splitting(self, unit: dict[str, Any]) -> bool:
         """Split a unit whose headers disagree, under the approval's "split"; the parts wait their turn."""
         self._require("split")
+        refused = self._split_into_an_earlier_run(unit)
+        if refused:
+            self._fail(unit, step="split", result=refused, retry_state="splitting")
+            return True
         attempt = self.ledger.open_attempt(unit["unit_key"], "split", self.stamp(), tool="msdial_split_repository_unit")
         result = self.ports.interactive.split(manifest_path=unit["manifest_path"], authorization_path=self._authorization(unit))
         parts = list(result.get("parts") or [])
@@ -2841,6 +2845,35 @@ class Runner:
             close_attempt=(attempt, "ok", False, {"parts": [item["unit_key"] for item in new_units]}),
         )
         return True
+
+    def _split_into_an_earlier_run(self, unit: Mapping[str, Any]) -> dict[str, Any] | None:
+        """Why a unit in a workspace of its own (a reopened one, <unit_key>@<campaign_id>) is not split, or None.
+
+        Interactive puts each part beside the unit's workspace under the unit's name (<unit_key>-dda), so the parts of a
+        reopened unit go where those of the run it replaces are, and that run's outputs are never changed. The preview
+        says where they would go, before anything is written. A part another campaign made there holds the unit as a
+        contract Interactive does not meet (policy.CONTRACT_REASONS): its raw data stay, for an Interactive that names
+        parts after the workspace. Parts this campaign made are its own."""
+        if self._workspace(unit).name == unit["unit_key"]:
+            return None
+        from .plan import campaign_of  # imported late, as plan.py imports from here
+
+        preview = self.ports.interactive.split_preview(manifest_path=unit["manifest_path"])
+        if preview.get("ok") is False:
+            return dict(preview)
+        if preview.get("already_split"):
+            return None
+        taken = []
+        for part in preview.get("parts") or []:
+            workspace = Path(str(part["workspace"]))
+            made_by = campaign_of(workspace)
+            if (made_by or (workspace / "provenance" / "run-manifest.json").is_file()) and made_by != self.campaign["campaign_id"]:
+                taken.append(f"{workspace.name} (campaign {made_by or 'not on record'})")
+        if not taken:
+            return None
+        return {"ok": False, "reason": "unsupported", "earlier_parts": taken, "detail": (
+            f"Interactive would split this reopened unit into the workspaces of an earlier run: {', '.join(taken)}. "
+            "Nothing is written; an Interactive that names a part's workspace after the unit's own is needed.")}
 
     def _state_split_parent(self, unit: dict[str, Any]) -> bool:
         """The single trigger for a split parent's raw data: once every part has ended."""

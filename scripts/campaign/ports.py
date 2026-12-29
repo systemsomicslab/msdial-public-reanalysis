@@ -635,6 +635,17 @@ class InteractivePort:
         return {"ok": True, "applied": result.get("applied") is True, "held": result.get("held"),
                 "disposition": result.get("disposition")}
 
+    def split_preview(self, *, manifest_path: str) -> dict[str, Any]:
+        """The parts a split of the unit would make ({analysis_unit_id, workspace, ...} each), as Interactive's
+        plan_acquisition_split describes them; nothing is written."""
+        function = getattr(self.rr, "plan_acquisition_split", None)
+        if function is None:
+            return {"ok": False, "reason": "unsupported", "detail": "Interactive has no plan_acquisition_split."}
+        try:
+            return {"ok": True, **function(Path(manifest_path))}
+        except Exception as error:  # noqa: BLE001
+            return _exception_result(error, "plan_acquisition_split")
+
     def split(self, *, manifest_path: str, authorization_path: str) -> dict[str, Any]:
         return self._call(
             "msdial_split_repository_unit", manifest_path=manifest_path, confirmed=False,
