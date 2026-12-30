@@ -5,9 +5,10 @@ The database is produced by ``msdial-spectrum-catalog ingest-reference-library <
 
 Representative: one per (InChIKey first block, adduct, instrument class), the record with the most peaks
 at or above 1% of its base peak, ties broken by the lowest record ordinal. Eligibility: an InChIKey first
-block, a SMILES string, an adduct in ``ADDUCTS`` and at least three peaks after the primary kernel's
-preprocessing (``eligibility_peaks``). Whether the SMILES parses is checked per block in structures.py,
-and a block whose structure fails is excluded from every pair (recorded, never silently dropped).
+block, a SMILES string, an adduct in ``ADDUCTS``, at least three peaks after the primary kernel's
+preprocessing (``eligibility_peaks``) and peaks of more than one intensity (``one_intensity``). Whether
+the SMILES parses is checked per block in structures.py, and a block whose structure fails is excluded
+from every pair (recorded, never silently dropped).
 """
 
 from __future__ import annotations
@@ -75,6 +76,15 @@ def eligibility_peaks(peaks: np.ndarray, precursor_mz: float, prep: dict = ELIGI
     return peaks[keep]
 
 
+def one_intensity(peaks: np.ndarray) -> bool:
+    """True when all peaks of the record have the same intensity.
+
+    Such a record holds no measured pattern. Its score against another record says which peaks were
+    listed, not how similar two measured spectra are, so it cannot calibrate a cutoff.
+    """
+    return peaks.shape[0] > 1 and bool(peaks[:, 1].max() == peaks[:, 1].min())
+
+
 def library_row(connection: sqlite3.Connection) -> dict:
     rows = connection.execute(
         "SELECT library_id, library_name, library_version, sha256, byte_size, record_count, license, "
@@ -126,6 +136,9 @@ def select_representatives(db_path: str | Path, *, block_fraction: float = 1.0, 
             peaks = peaks_from_payload(row["payload"])
             if eligibility_peaks(peaks, precursor).shape[0] < MIN_PEAKS:
                 report.exclude("fewer_than_3_peaks_after_prep")
+                continue
+            if one_intensity(peaks):
+                report.exclude("all_peaks_one_intensity")
                 continue
             report.candidates += 1
             key = (block, adduct, row["instrument_class"] or "UNKNOWN")

@@ -172,6 +172,32 @@ Num Peaks: 3
 50.0 100
 60.0 50
 70.0 20
+
+NAME: compound one, most peaks but all of one intensity
+PRECURSORMZ: 200.1
+PRECURSORTYPE: [M+H]+
+IONMODE: Positive
+INSTRUMENTTYPE: LC-ESI-QTOF
+INCHIKEY: AAAAAAAAAAAAAA-UHFFFAOYSA-N
+SMILES: CCO
+Num Peaks: 5
+50.0 100
+60.0 100
+70.0 100
+80.0 100
+90.0 100
+
+NAME: compound four, only record, all of one intensity
+PRECURSORMZ: 260.1
+PRECURSORTYPE: [M+H]+
+IONMODE: Positive
+INSTRUMENTTYPE: LC-ESI-QTOF
+INCHIKEY: DDDDDDDDDDDDDD-UHFFFAOYSA-N
+SMILES: CCCO
+Num Peaks: 3
+50.0 7
+60.0 7
+70.0 7
 """
 
     @classmethod
@@ -200,6 +226,15 @@ Num Peaks: 3
         self.assertEqual(reps1[0]["record_index"], 1)          # 4 peaks beat 3; ordinal 1 beats ordinal 2
         self.assertEqual(report.excluded.get("fewer_than_3_peaks_after_prep"), 1)
         self.assertEqual(report.excluded.get("adduct_out_of_scope"), 1)
+
+    def test_records_with_all_peaks_of_one_intensity_are_left_out_and_counted(self):
+        reps, report, _ = self.L.select_representatives(self.db)
+        self.assertEqual(report.excluded.get("all_peaks_one_intensity"), 2)
+        self.assertEqual([r["block"] for r in reps], ["A" * 14])
+        self.assertEqual(reps[0]["record_index"], 1)           # the flat record has more peaks and still loses
+        self.assertEqual(report.candidates + sum(report.excluded.values()), report.records)
+        self.assertFalse(self.L.one_intensity(self.L.np.array([[50.0, 7.0]])))
+        self.assertFalse(self.L.one_intensity(self.L.np.empty((0, 2))))
 
 
 @unittest.skipUnless(D5, "D5 env only")
