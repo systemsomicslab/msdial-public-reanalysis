@@ -430,7 +430,13 @@ class InteractiveContractTests(unittest.TestCase):
             folder, "msrawdataworkbench",
             "RawMetadataConsoleApp", "bin", "Release", "net48", "RawMetadataConsoleApp.exe"))
         version = tuple(int(part) for part in msdial_app.__version__.split(".")[:3])
-        if built[extractor.RAW_TREE].startswith("7cd4389a2"):
+        if built[extractor.RAW_TREE].startswith("e8670c78a"):
+            self.assertGreaterEqual(version, (0, 5, 96), "the pin of Interactive 67798d8")
+            self.assertEqual("RawMetadataExtractor-e8670c78a-f0583493a", folder)
+        elif built[extractor.RAW_TREE].startswith("0a49df2c8"):
+            self.assertGreaterEqual(version, (0, 5, 95), "the pin of Interactive 8dde73a")
+            self.assertEqual("RawMetadataExtractor-0a49df2c8-f0583493a", folder)
+        elif built[extractor.RAW_TREE].startswith("7cd4389a2"):
             self.assertGreaterEqual(version, (0, 5, 89), "the pin of Interactive 12e9984")
             self.assertEqual("RawMetadataExtractor-7cd4389a2-f0583493a", folder)
         elif version >= (0, 5, 35):

@@ -177,21 +177,25 @@ class ExtractorIdentityTests(unittest.TestCase):
         self.assertEqual(verifier.PASS, check.status, check.detail)
         self.assertIn("not the current pin", check.detail)
 
-    def test_the_7cd4389a2_build_is_current_and_the_5f60446_build_still_passes(self) -> None:
-        """Interactive 0.5.90 pins 7cd4389a2; a unit read by the 5f60446 build before it stays a PASS."""
-        current = verifier._extractor_pin("7cd4389a219241f7bf58c764bbd469ae187b3898", "f0583493a44e73723f53ae312e33955f62052dd7")
-        previous = verifier._extractor_pin("5f604462d7bd61141bf764ca04ce52bf3f6452c9", "f0583493a44e73723f53ae312e33955f62052dd7")
+    def test_the_e8670c78a_build_is_current_and_the_builds_before_it_still_pass(self) -> None:
+        """Interactive 0.5.96 pins e8670c78a; a unit read by the 0a49df2c8 (0.5.95) or the 7cd4389a2 (0.5.89) build
+        stays a PASS."""
+        common = "f0583493a44e73723f53ae312e33955f62052dd7"
+        current = verifier._extractor_pin("e8670c78a3c2cea2497f6b38cedece4b21dee2e9", common)
         self.assertEqual(CURRENT_PIN, current)
-        self.assertEqual("built", previous["state"])
         with tempfile.TemporaryDirectory() as temporary:
             now = self._gate(temporary, _extractor(current), campaign_authorizations=[_crossing(4)])
-        with tempfile.TemporaryDirectory() as temporary:
-            before = self._gate(temporary, _extractor(previous), campaign_authorizations=[_crossing(4)])
 
         self.assertEqual(verifier.PASS, now.status, now.detail)
         self.assertNotIn("not the current pin", now.detail)
-        self.assertEqual(verifier.PASS, before.status, before.detail)
-        self.assertIn("not the current pin (7cd4389a2)", before.detail)
+        for commit in ("0a49df2c815a41525cb8ed33ec951964df47d7bb", "7cd4389a219241f7bf58c764bbd469ae187b3898"):
+            with self.subTest(commit[:9]), tempfile.TemporaryDirectory() as temporary:
+                previous = verifier._extractor_pin(commit, common)
+                self.assertEqual("built", previous["state"])
+                before = self._gate(temporary, _extractor(previous), campaign_authorizations=[_crossing(4)])
+
+                self.assertEqual(verifier.PASS, before.status, before.detail)
+                self.assertIn("not the current pin (e8670c78a)", before.detail)
 
     def test_a_stale_or_dirty_build_is_refused(self) -> None:
         for status in ("stale_mismatch", "dirty_source"):

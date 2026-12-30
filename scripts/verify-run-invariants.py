@@ -619,11 +619,15 @@ def check_preflight_claim(report: Report, provenance: dict | None, reason: str) 
 # "planned" one was approved and never built. Mirrored rather than imported, because the gate judges what
 # Interactive recorded without running Interactive's code, and in one place only;
 # tests/test_verify_extractor_and_release.py holds it equal to the table at EXTRACTOR_PINS_MIRRORED_FROM.
-EXTRACTOR_PINS_MIRRORED_FROM = "12e9984"
+EXTRACTOR_PINS_MIRRORED_FROM = "67798d8"
 EXTRACTOR_RAW_TREE = "msrawdataworkbench"
 EXTRACTOR_COMMON_TREE = "MsdialWorkbench"
 EXTRACTOR_PIN_BUILT = "built"
 EXTRACTOR_PINNED_BUILDS = (
+    {"msrawdataworkbench": "e8670c78a3c2cea2497f6b38cedece4b21dee2e9",
+     "MsdialWorkbench": "f0583493a44e73723f53ae312e33955f62052dd7", "state": "built"},
+    {"msrawdataworkbench": "0a49df2c815a41525cb8ed33ec951964df47d7bb",
+     "MsdialWorkbench": "f0583493a44e73723f53ae312e33955f62052dd7", "state": "built"},
     {"msrawdataworkbench": "7cd4389a219241f7bf58c764bbd469ae187b3898",
      "MsdialWorkbench": "f0583493a44e73723f53ae312e33955f62052dd7", "state": "built"},
     {"msrawdataworkbench": "5f604462d7bd61141bf764ca04ce52bf3f6452c9",
