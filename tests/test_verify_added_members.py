@@ -229,6 +229,54 @@ class TheRunIsTheWholeSelectionTests(_Folder):
         self.assertEqual(["ms2/Other_1.mzML"], check.evidence["accepted_selection"]["not_named"])
         self.assertEqual(["ms2/Pool_1.mzML"], check.evidence["accepted_selection"]["not_found"])
 
+    def _short_names(self, *kept: str, deposited: str = "") -> "Selected":
+        """A unit whose vendor folders lie too deep for the Console, unpacked as x1_<n>/<name> by their archive's map."""
+        unit = self.unit(list(kept), {}).lineage()
+        root = self.folder_path() / "raw"
+        entries = []
+        for number, path in enumerate(kept, start=1):
+            short = f"x1_{number}/{path.rsplit('/', 1)[-1]}"
+            entries.append({"archive": "study.zip", "member_path": deposited or path, "source_path": deposited or path,
+                            "placed_path": short, "reason": "console_path_limit"})
+            placed = str(root / short)
+            unit.manifest["input_candidates"][number - 1] = placed
+            unit.manifest["input_lineage"]["rows"][number - 1].update(path=placed, source={"archives": [{"sha256": "a" * 64}]})
+            unit.rows[number - 1]["file_path"] = placed
+        unit.manifest["archive_extractions"] = [{"archive_name": "study.zip", "archive_sha256": "a" * 64, "placement": "",
+                                                 "placement_map": entries}]
+        return unit
+
+    def folder_path(self) -> Path:
+        return Path(self.folder)
+
+    def test_a_vendor_folder_unpacked_under_a_short_name_is_the_file_the_selection_names(self) -> None:
+        # ST000343, 2027-01-01: four .d folders 40 characters too deep were read as x1_1/... and refused as four files
+        # the selection does not name, and the unit's raw data were deleted after the third refusal.
+        deep = "ST000343/Upload/Raw_Data/Negative_Mode/"
+        unit = self._short_names(deep + "Inj68_neg.d", deep + "Inj69_neg.d")
+        held = verifier._selection_against_inputs(unit.manifest)
+        self.assertFalse(held.fails(), held.sentence())
+        self.assertEqual(([], []), (held.beyond, held.not_found))
+
+        unit.manifest["archive_extractions"][0]["placement_map"] = []
+        held = verifier._selection_against_inputs(unit.manifest)
+        self.assertEqual(["x1_1/Inj68_neg.d", "x1_2/Inj69_neg.d"], held.beyond, "without the map the two names stay two files")
+        self.assertEqual(2, len(held.not_found))
+
+    def test_a_short_name_of_another_file_is_still_refused(self) -> None:
+        unit = self._short_names("deep/Negative/Inj68.d", deposited="deep/Positive/Inj68.d")
+        held = verifier._selection_against_inputs(unit.manifest)
+        self.assertTrue(held.fails())
+        self.assertEqual(["deep/Negative/Inj68.d"], held.not_found)
+
+        # Two archives whose maps claim one short path: neither is taken.
+        unit = self._short_names("deep/Negative/Inj68.d")
+        other = json.loads(json.dumps(unit.manifest["archive_extractions"][0]))
+        other["archive_name"] = other["placement_map"][0]["archive"] = "other.zip"
+        other["placement_map"][0].update(source_path="other/Inj68.d", member_path="other/Inj68.d")
+        unit.manifest["archive_extractions"].append(other)
+        self.assertTrue(verifier._selection_against_inputs(unit.manifest).fails())
+
     def test_a_converted_input_is_the_file_it_was_read_from(self) -> None:
         unit = self.unit(["data/S1.mzXML", "data/S2.mzXML"], {"ms2/Pool_1.mzXML": "qc"}).lineage(converted=True)
         self.assertEqual(verifier.PASS, unit.inp1().status, unit.inp1().detail)

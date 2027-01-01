@@ -4298,6 +4298,23 @@ def _in_archive_folder(manifest: dict) -> "Callable[[str], tuple[str, str] | Non
     return place
 
 
+def _deposited_path(manifest: dict) -> "Callable[[str], str]":
+    """What gives the path a container was deposited under for the short path its archive's placement map unpacked it to
+    (console_path_limit), and every other path unchanged: a selection and a declaration name the deposited path, and the
+    lease reads the short one. A path two archives' maps give different answers for is left as it is, so nothing is
+    matched by a guess; whether a map is the archive's own is _archive_declaration_problems', which INP-1 asks first."""
+    mapped = [record for record in manifest.get("archive_extractions") or []
+              if isinstance(record, dict) and record.get("placement_map")]
+
+    def deposited(relative: str) -> str:
+        natural = _slashed(relative)
+        found = {path for path in (_archive_placed_member(record, natural, reverse=True) for record in mapped)
+                 if path and path != natural.strip("/")}
+        return found.pop() if len(found) == 1 else relative
+
+    return deposited
+
+
 def _declared_of_archive(declared: "list | None", archive: str, inner: str) -> list[dict]:
     """The declared inputs that name the file at ``inner`` of ``archive``: its path in that archive's own folder, under
     the forms Interactive's allow-list compares, on an entry for that archive or for none."""
@@ -5294,13 +5311,15 @@ def _files_the_lease_read(manifest: dict, named: dict) -> "tuple[list[str], set 
     """(the files under the data root the lineage reads that `named` does not hold, the keys of `named` it or an exclusion
     holds): each input of the lineage, a converted one by the file it was read from, and for the second alone each input
     the lease or the campaign disposition excluded and each the one encoding rule left unused. A path is matched as Interactive's allow-list
-    matches it (_allowlist_forms), and in an archive's own folder by its archive (_in_archive_folder). ([], None) for a
+    matches it (_allowlist_forms), in an archive's own folder by its archive (_in_archive_folder), and a vendor folder
+    unpacked under a short name for its length by the path it was deposited under (_deposited_path). ([], None) for a
     manifest without a lineage."""
     rows = _lineage_rows(manifest)
     root = str(manifest.get("input_directory") or "")
     if not rows or not root:
         return [], None
     place = _in_archive_folder(manifest)
+    deposited = _deposited_path(manifest)
     by_path: dict[str, set] = {}
     for member, archive in named:
         by_path.setdefault(_declared_input_key(member), set()).add((member, archive))
@@ -5314,7 +5333,8 @@ def _files_the_lease_read(manifest: dict, named: dict) -> "tuple[list[str], set 
     read = set(inputs)
     for relative in dict.fromkeys(files):
         file = place(relative)
-        matches = [(form, by_path[form]) for form in _allowlist_forms(_declared_input_key(file[1] if file else relative))
+        matches = [(form, by_path[form])
+                   for form in _allowlist_forms(_declared_input_key(file[1] if file else deposited(relative)))
                    if form in by_path]
         keys = {item for _form, items in matches[:1] for item in items if file is None or item[1] in ("", file[0])}
         if keys:
