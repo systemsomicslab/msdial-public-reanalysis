@@ -897,6 +897,38 @@ def _path_key(value: object) -> str:
 # file entry without one; Metabolomics Workbench, MetaboBank and MB-POST publish them.
 REPOSITORIES_WITHOUT_CHECKSUMS = frozenset({"metabolights"})
 
+# The single files a repository lists without a checksum although it publishes one for others, as its own
+# page was read by scripts/record-undeclared-checksums.py. Metabolomics Workbench states an MD5 for most
+# archives and none for many of its newer ones. A file in this register was never declared; a file that
+# is not in it, and comes without a checksum, is still a declaration lost on the way in.
+UNDECLARED_CHECKSUMS_PATH = Path(__file__).resolve().parent / "undeclared-checksums.tsv"
+UNDECLARED_CHECKSUMS_COLUMNS = ("repository", "accession", "file_name", "url", "stated_size", "read_on")
+_STATED_SIZE = re.compile(r"(\d+)(?:\.(\d+))?\s*([KMGT]?)B?", re.IGNORECASE)
+_STATED_UNITS = {"": 1, "K": 1024, "M": 1024 ** 2, "G": 1024 ** 3, "T": 1024 ** 4}
+
+
+def _undeclared_checksums(path: Path) -> dict[tuple[str, str], dict]:
+    """The register's rows by repository and URL. A missing or unreadable register vouches for nothing."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return {}
+    if not lines or tuple(lines[0].split("\t")) != UNDECLARED_CHECKSUMS_COLUMNS:
+        return {}
+    rows = [dict(zip(UNDECLARED_CHECKSUMS_COLUMNS, line.split("\t"))) for line in lines[1:] if line.strip()]
+    return {(row["repository"].casefold(), row["url"]): row for row in rows
+            if len(row) == len(UNDECLARED_CHECKSUMS_COLUMNS) and row["url"]}
+
+
+def _agrees_with_stated_size(size: object, stated: str) -> bool:
+    """Whether a byte count is the size a page states, rounded as the page rounds it ("22.2G")."""
+    match = _STATED_SIZE.fullmatch(stated.strip())
+    if match is None or not isinstance(size, int) or isinstance(size, bool):
+        return False
+    decimals = len(match[2] or "")
+    shown = float(f"{match[1]}.{match[2] or 0}")
+    return abs(size / _STATED_UNITS[match[3].upper()] - shown) <= 0.5 * 10 ** -decimals + 1e-9
+
 
 # What an archive or a packed file is named with, as Interactive's archives.py opens them, longest
 # first so ".tar.gz" wins over ".gz" where a suffix is stripped.
@@ -1027,7 +1059,8 @@ class _InputLineage:
     - file: a repository object downloaded as itself, at the row's own path. Its own declared checksum,
       verified at download or by the allow-list validator ("verified"); or, for a repository that
       publishes none and a unit that declares none, the sha256 recorded at download
-      ("download_sha256").
+      ("download_sha256"). The same holds for a single file the repository's own page lists without a
+      checksum (UNDECLARED_CHECKSUMS_PATH), where the download has the size that page states.
     - extracted_member and archived_container: out of an archive. Its own declared checksum where one
       was compared ("verified"). Otherwise the archive's: the download record must hold the archive's
       sha256, its published checksum must have matched ("archive_verified"; for a repository
@@ -1114,6 +1147,9 @@ class _InputLineage:
                 self.conversions.setdefault(_path_key(output["path"]), []).append(record)
         self._listings: dict[str, _ArchiveListing] = {}
         self._under: dict[str, list[dict]] | None = None
+        self._register = _undeclared_checksums(UNDECLARED_CHECKSUMS_PATH)
+        # The register's rows an input was accepted on, by URL.
+        self.undeclared: dict[str, dict] = {}
 
     def resolve_input(self, path: str) -> _Cover:
         rows = self.rows.get(_path_key(path)) or []
@@ -1165,6 +1201,18 @@ class _InputLineage:
             if self.unit_declares_checksums:
                 return _uncovered("partial_declaration",
                                   f"the {what} declares no checksum while other files of this unit do")
+            return _Cover("download_sha256")
+        url = str(download.get("source_url") or "").strip()
+        listed = self._register.get((self.repository, url))
+        named = {_declared_name(name) for name in (listed["file_name"], Path(url).name)} if listed else set()
+        # The unit itself declares a checksum for this name: then the download lost it, whatever a page says.
+        if listed and not any(name in named for name, _ in self.declared_files):
+            if not _agrees_with_stated_size(download.get("size_bytes"), listed["stated_size"]):
+                return _uncovered("stated_size_disagrees",
+                                  f"{self.repository} publishes no checksum for the {what}, and its "
+                                  f"{download.get('size_bytes')!r} bytes are not the {listed['stated_size']!r} its "
+                                  "page states")
+            self.undeclared[url] = listed
             return _Cover("download_sha256")
         return _uncovered("declaration_lost",
                           f"the {what} declares no checksum, and {self.repository or 'its repository'} is not "
@@ -1572,6 +1620,8 @@ def _lineage_checksum_basis(owner: dict, evidence: dict, candidates: list[str]) 
     uncovered = [(item, cover) for item, cover in covers if not cover.basis]
     covered = [cover for _, cover in covers if cover.basis]
     archives = {cover.archive: cover for cover in covered if cover.archive and cover.basis == "archive_verified"}
+    # The archives whose own page gives no checksum: nothing was compared for them, but their members may have a CRC.
+    unstated = {cover.archive: cover for cover in covered if cover.archive and cover.basis == "download_sha256"}
     evidence.update({
         "lineage_rows": sum(len(rows) for rows in lineage.rows.values()),
         "inputs_by_basis": dict(Counter(cover.basis for cover in covered)),
@@ -1611,6 +1661,25 @@ def _lineage_checksum_basis(owner: dict, evidence: dict, candidates: list[str]) 
             + f".{converted} The archived inputs' own checksums were not compared, so no artifact may call them "
             f"checksum-verified; the permitted wording is '{wording}'. Whether this basis passes is "
             "the user's decision, not yet taken.",
+            evidence,
+        )
+    if lineage.undeclared:
+        rows = list(lineage.undeclared.values())
+        evidence["files_listed_without_checksum"] = [
+            {key: row[key] for key in ("file_name", "url", "stated_size", "read_on")} for row in rows]
+        on_sha256 = counts.get("download_sha256", 0)
+        others = len(candidates) - on_sha256
+        shown = ", ".join(f"{row['file_name']} (read {row['read_on']})" for row in rows[:3])
+        return (
+            "download_sha256",
+            f"{lineage.repository} lists {len(rows)} of this unit's files without a checksum on its own page: {shown}"
+            f"{', and others' if len(rows) > 3 else ''}. So nothing could be compared with a source value for "
+            f"{on_sha256} of the {len(candidates)} inputs. Their integrity rests on the sha256 recorded at download "
+            "and on a size that agrees with the page's"
+            + (", and every archive member matched its CRC at extraction"
+               if unstated and all(cover.crc_verified is True for cover in unstated.values()) else "")
+            + (f"; the other {others} rest on a published checksum" if others else "")
+            + f".{converted} No artifact may describe these inputs as checksum-verified.",
             evidence,
         )
     return (
@@ -1796,6 +1865,11 @@ def check_checksum_coverage(report: Report, provenance: dict | None, reason: str
     decided on 2026-09-25 that such a unit proceeds on the sha256 recorded at download, with the
     warning saying so, and that no artifact may then call its inputs checksum-verified. A partial
     declaration is still a FAIL: some files could be compared and the rest were not.
+
+    A FILE THE REPOSITORY'S OWN PAGE LISTS WITHOUT A CHECKSUM, in a repository that publishes them for
+    others, is a WARN in the same way, and only where the page was read and says so: the file is in
+    undeclared-checksums.tsv, the unit declares no checksum for its name, and the download has the size
+    the page states. Without that register row it is a declaration lost on the way in, and a FAIL.
 
     A split part carries its raw owner's verdict. Read on the part alone, the record is absent
     and a FAIL on the parent would become a mere absence on the part. Its own inputs are resolved
