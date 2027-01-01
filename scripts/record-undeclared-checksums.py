@@ -134,20 +134,21 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("accessions", nargs="*")
     parser.add_argument("--catalog", type=Path, help="take the studies from this Catalog, opened read-only")
     parser.add_argument("--register", type=Path, default=REGISTER)
-    parser.add_argument("--check", action="store_true", help="write nothing; exit 1 if the register would change")
+    parser.add_argument("--check", action="store_true", help="write nothing; exit 1 if the register would change, 3 if a page was not read")
     arguments = parser.parse_args(argv)
     accessions = sorted({*arguments.accessions, *(catalog_accessions(arguments.catalog) if arguments.catalog else [])})
     if not accessions or any(not ACCESSION.fullmatch(item) for item in accessions):
         parser.error("name Workbench studies (ST004850) or give --catalog")
     rows = read_register(arguments.register)
     read_on = datetime.now(timezone.utc).date().isoformat()
-    added, removed, unread = [], [], []
+    added, removed, unread, unsized = [], [], [], []
     with ThreadPoolExecutor(4) as pool:
         for accession, text, problem in pool.map(fetch, accessions):
             files = listed_files(text, accession)
             if problem or not files:
                 unread.append(f"{accession}: {problem or 'the page lists no file'}")
                 continue
+            unsized += [item["url"] for item in files if not item["checksum"] and not item["stated_size"]]
             rows, new, gone = updated(rows, accession, files, read_on)
             added += new
             removed += gone
@@ -155,10 +156,12 @@ def main(argv: list[str] | None = None) -> int:
           f"{len(rows)} in the register")
     for url in removed:
         print(f"  a checksum is stated now, refresh the Catalog: {url}")
+    for url in unsized:
+        print(f"  neither a checksum nor a size is stated, not recorded: {url}")
     for line in unread:
         print(f"  not read: {line}")
     if arguments.check:
-        return 1 if added or removed else 0
+        return 1 if added or removed else 3 if unread else 0
     if added or removed:
         write_register(arguments.register, rows)
     return 3 if unread else 0

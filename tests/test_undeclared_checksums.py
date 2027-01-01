@@ -66,8 +66,8 @@ class GateTests(unittest.TestCase):
         self.assertEqual("download_sha256", check.evidence["basis"])
         self.assertEqual(["ST000001.zip"],
                          [item["file_name"] for item in check.evidence["files_listed_without_checksum"]])
-        self.assertIn("lists 1 of this unit's files without a checksum on its own page", check.detail)
-        self.assertIn("every archive member matched its CRC at extraction", check.detail)
+        self.assertIn("lists 1 of the files these inputs came out of without a checksum on its own page", check.detail)
+        self.assertIn("every member of these archives matched its CRC at extraction", check.detail)
         self.assertIn("No artifact may describe these inputs as checksum-verified", check.detail)
         self.assertNotIn("publishes no checksum for any file", check.detail)
 
@@ -102,13 +102,29 @@ class GateTests(unittest.TestCase):
         self.assertEqual(verifier.WARN, check.status)
         self.assertNotIn("CRC", check.detail)
 
+    def test_an_archive_inside_it_without_a_crc_is_not_claimed(self) -> None:
+        self.record(_row("ST000001.zip", "16B"))
+        unit = self.unit()
+        record = unit.manifest["archive_extractions"][0]
+        for inner, claimed in ((None, False), (False, False), (True, True)):
+            with self.subTest(inner=inner):
+                record["nested"] = [{"crc_verified": True, "rejected_members": [], "nested": [
+                    {"crc_verified": inner, "rejected_members": [], "nested": []}]}]
+                check = unit.sum1()
+                self.assertEqual(verifier.WARN, check.status)
+                self.assertEqual(claimed, "matched its CRC" in check.detail)
+
     def test_a_checksum_the_unit_declares_for_it_is_still_a_lost_one(self) -> None:
         self.record(_row("ST000001.zip", "16B"))
         unit = self.unit()
-        unit.manifest["project"]["files"][0]["checksum"] = lineage.MD5
-        check = unit.sum1()
-        self.assertEqual(verifier.FAIL, check.status)
-        self.assertEqual({"declaration_lost": 2}, check.evidence["uncovered_reasons"])
+        unit.manifest["project"]["files"][0].update(
+            checksum=lineage.MD5, url=unit.manifest["downloads"][0]["source_url"])
+        for name in ("ST000001.zip", "ST000001.zip ", "another name.zip"):
+            with self.subTest(name=name):   # the address is the same, however the name is written
+                unit.manifest["project"]["files"][0]["name"] = name
+                check = unit.sum1()
+                self.assertEqual(verifier.FAIL, check.status)
+                self.assertEqual({"declaration_lost": 2}, check.evidence["uncovered_reasons"])
 
     def test_a_declared_checksum_that_was_not_compared_is_refused(self) -> None:
         self.record(_row("ST000001.zip", "16B"))
@@ -122,12 +138,16 @@ class GateTests(unittest.TestCase):
         self.assertEqual(verifier.FAIL, check.status)
         self.assertEqual({"missing_from_listing": 1}, check.evidence["uncovered_reasons"])
 
-    def test_beside_an_archive_with_a_matching_md5_the_weaker_basis_is_named(self) -> None:
+    def mixed(self):
+        """Two inputs out of the undeclared archive, and one out of an archive whose published MD5 matched."""
         self.record(_row("ST000001.zip", "16B"))
         unit = self.unit()
         other = unit.archive("ST000001_more.zip", {"more/S3.mzML": b"three"})
         unit.extracted_input("more/S3.mzML", other)
-        check = unit.sum1()
+        return unit
+
+    def test_beside_an_archive_with_a_matching_md5_the_weaker_basis_is_named(self) -> None:
+        check = self.mixed().sum1()
         self.assertEqual(verifier.WARN, check.status)
         self.assertEqual({"download_sha256": 2, "archive_verified": 1}, check.evidence["inputs_by_basis"])
         self.assertIn("for 2 of the 3 inputs", check.detail)
@@ -137,6 +157,21 @@ class GateTests(unittest.TestCase):
         self.record(_row("ST000001.zip", "16B"))
         check = self.unit().publish("All raw files were checksum-verified.")
         self.assertEqual(verifier.FAIL, check.status)
+        self.assertIn("published no checksum and none was compared", check.detail)
+
+    def test_a_mixed_unit_may_say_what_is_true_of_each_kind(self) -> None:
+        """Interactive's own sentence passes; the same wording without the other kind, or a plain claim, does not."""
+        undeclared = "extracted from an archive for which no checksum was published, identified only by its SHA-256"
+        matched = "extracted from an archive whose published MD5 matched"
+        check = self.mixed().publish(f"Of the 3 analysis inputs, 2 were {undeclared} and 1 was {matched}.")
+        self.assertEqual(verifier.PASS, check.status, check.detail)
+        self.assertEqual(1, check.evidence["permitted_wording_count"])
+        for text in (f"The raw files were {matched}.", "All raw files were checksum-verified."):
+            with self.subTest(text=text):
+                self.folder = Path(tempfile.mkdtemp(dir=self._temporary.name))
+                check = self.mixed().publish(text)
+                self.assertEqual(verifier.FAIL, check.status)
+                self.assertIn("no checksum was published for 2 of the 3 inputs", check.detail)
 
     def test_the_stated_size_is_read_as_the_page_rounds_it(self) -> None:
         agrees = verifier._agrees_with_stated_size
@@ -144,6 +179,9 @@ class GateTests(unittest.TestCase):
         self.assertTrue(agrees(14_311_794_952, "13.3G"))
         self.assertFalse(agrees(23_863_753_714, "22.3G"))
         self.assertFalse(agrees(23_863_753_714, "22.2M"))
+        gib = 1024 ** 3   # the page drops a zero: "16G" says 16.0
+        for size, expected in ((15.5, False), (15.94, False), (15.96, True), (16.04, True), (16.06, False)):
+            self.assertEqual(expected, agrees(int(size * gib), "16G"), size)
         for size, stated in ((None, "22.2G"), (True, "1"), (16, ""), (16, "about 16"), ("16", "16")):
             self.assertFalse(agrees(size, stated), (size, stated))
 
@@ -182,6 +220,17 @@ class RegisterTests(unittest.TestCase):
             self.assertEqual(3, code)
             self.assertFalse(register.exists())
             self.assertIn("ST000001: timed out", out.getvalue())
+            with mock.patch.object(recorder, "fetch", lambda accession: (accession, "", "timed out")), \
+                    redirect_stdout(out):
+                self.assertEqual(3, recorder.main(["ST000001", "--check", "--register", str(register)]))
+
+    def test_a_file_without_a_size_is_named(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            out = io.StringIO()
+            with mock.patch.object(recorder, "fetch", lambda accession: (accession, self.PAGE, "")), \
+                    redirect_stdout(out):
+                self.assertEqual(0, recorder.main(["ST000001", "--register", str(Path(temporary) / "register.tsv")]))
+            self.assertIn(f"not recorded: {BASE}ST000001_C.zip", out.getvalue())
 
     def test_the_register_in_the_repository_is_read_by_the_gate(self) -> None:
         rows = verifier._undeclared_checksums(_ROOT / "scripts" / "undeclared-checksums.tsv")
