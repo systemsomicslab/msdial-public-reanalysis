@@ -201,6 +201,16 @@ unit's raw owner at `before-publish`: it is not a run and owes no run artifacts,
 so read its DSK-1 from it and ignore its exit code. Run the gate; do not infer
 safety from a tool reporting no blockers.
 
+SUM-1 refuses an input that comes without a published checksum, because a lost
+declaration looks the same. MetaboLights publishes none for any file.
+Metabolomics Workbench publishes an MD5 for most archives and none for many of
+its newer ones. `python .\scripts\record-undeclared-checksums.py <accession> ...`
+reads the study's own download page and records the archives it lists without a
+checksum in `scripts/undeclared-checksums.tsv`. SUM-1 accepts exactly those
+archives, as a WARN, where the download has the size the page states. Run it for
+the Workbench studies of a campaign before the campaign is planned; with
+`--catalog <database>` it takes every study the Catalog holds such a file for.
+
 Each before-production check carries a `run_policy` in `--json`. It is
 `blocks_run` where its FAIL stops a campaign unit's MS-DIAL run, so the unit
 counts as failed, and `record_only` where the FAIL is recorded and the unit

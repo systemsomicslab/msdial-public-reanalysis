@@ -897,6 +897,42 @@ def _path_key(value: object) -> str:
 # file entry without one; Metabolomics Workbench, MetaboBank and MB-POST publish them.
 REPOSITORIES_WITHOUT_CHECKSUMS = frozenset({"metabolights"})
 
+# The single files a repository lists without a checksum although it publishes one for others, as its own
+# page was read by scripts/record-undeclared-checksums.py. Metabolomics Workbench states an MD5 for most
+# archives and none for many of its newer ones. A file in this register was never declared; a file that
+# is not in it, and comes without a checksum, is still a declaration lost on the way in.
+UNDECLARED_CHECKSUMS_PATH = Path(__file__).resolve().parent / "undeclared-checksums.tsv"
+UNDECLARED_CHECKSUMS_COLUMNS = ("repository", "accession", "file_name", "url", "stated_size", "read_on")
+_STATED_SIZE = re.compile(r"(\d+)(?:\.(\d+))?\s*([KMGT]?)B?", re.IGNORECASE)
+_STATED_UNITS = {"": 1, "K": 1024, "M": 1024 ** 2, "G": 1024 ** 3, "T": 1024 ** 4}
+
+
+def _undeclared_checksums(path: Path) -> dict[tuple[str, str], dict]:
+    """The register's rows by repository and URL. A missing or unreadable register vouches for nothing."""
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError):
+        return {}
+    if not lines or tuple(lines[0].split("\t")) != UNDECLARED_CHECKSUMS_COLUMNS:
+        return {}
+    rows = [dict(zip(UNDECLARED_CHECKSUMS_COLUMNS, line.split("\t"))) for line in lines[1:] if line.strip()]
+    return {(row["repository"].casefold(), row["url"]): row for row in rows
+            if len(row) == len(UNDECLARED_CHECKSUMS_COLUMNS) and row["url"]}
+
+
+def _agrees_with_stated_size(size: object, stated: str) -> bool:
+    """Whether a byte count is the size a page states, rounded as the page rounds it ("22.2G").
+
+    The page rounds to one decimal and drops a zero, so "16G" says 16.0 and not anything from 15.5 to 16.5.
+    """
+    match = _STATED_SIZE.fullmatch(stated.strip())
+    if match is None or not isinstance(size, int) or isinstance(size, bool):
+        return False
+    unit = match[3].upper()
+    decimals = max(len(match[2] or ""), 1 if unit else 0)
+    shown = float(f"{match[1]}.{match[2] or 0}")
+    return abs(size / _STATED_UNITS[unit] - shown) <= 0.5 * 10 ** -decimals + 1e-9
+
 
 # What an archive or a packed file is named with, as Interactive's archives.py opens them, longest
 # first so ".tar.gz" wins over ".gz" where a suffix is stripped.
@@ -1027,7 +1063,8 @@ class _InputLineage:
     - file: a repository object downloaded as itself, at the row's own path. Its own declared checksum,
       verified at download or by the allow-list validator ("verified"); or, for a repository that
       publishes none and a unit that declares none, the sha256 recorded at download
-      ("download_sha256").
+      ("download_sha256"). The same holds for a single file the repository's own page lists without a
+      checksum (UNDECLARED_CHECKSUMS_PATH), where the download has the size that page states.
     - extracted_member and archived_container: out of an archive. Its own declared checksum where one
       was compared ("verified"). Otherwise the archive's: the download record must hold the archive's
       sha256, its published checksum must have matched ("archive_verified"; for a repository
@@ -1079,6 +1116,7 @@ class _InputLineage:
         # Each checksum the unit declares, by the name of the file it declares it for.
         self.declared_files = [(_declared_name(item.get("name")), str(item.get("checksum")).strip().casefold())
                                for item in declared]
+        self.declared_urls = {str(item.get("url") or "").strip() for item in declared} - {""}
         validation = owner.get("allowlist_checksum_validation")
         verified = validation.get("verified") if isinstance(validation, dict) else None
         at_download = validation.get("archives_verified_at_download") if isinstance(validation, dict) else None
@@ -1114,6 +1152,9 @@ class _InputLineage:
                 self.conversions.setdefault(_path_key(output["path"]), []).append(record)
         self._listings: dict[str, _ArchiveListing] = {}
         self._under: dict[str, list[dict]] | None = None
+        self._register = _undeclared_checksums(UNDECLARED_CHECKSUMS_PATH)
+        # The register's rows an input was accepted on, by URL.
+        self.undeclared: dict[str, dict] = {}
 
     def resolve_input(self, path: str) -> _Cover:
         rows = self.rows.get(_path_key(path)) or []
@@ -1165,6 +1206,19 @@ class _InputLineage:
             if self.unit_declares_checksums:
                 return _uncovered("partial_declaration",
                                   f"the {what} declares no checksum while other files of this unit do")
+            return _Cover("download_sha256")
+        url = str(download.get("source_url") or "").strip()
+        listed = self._register.get((self.repository, url))
+        named = {_declared_name(name).strip() for name in (listed["file_name"], Path(url).name)} if listed else set()
+        # The unit itself declares a checksum for this address or name: then the download lost it, whatever a page says.
+        if listed and url not in self.declared_urls and not any(
+                name.strip() in named for name, _ in self.declared_files):
+            if not _agrees_with_stated_size(download.get("size_bytes"), listed["stated_size"]):
+                return _uncovered("stated_size_disagrees",
+                                  f"{self.repository} publishes no checksum for the {what}, and its "
+                                  f"{download.get('size_bytes')!r} bytes are not the {listed['stated_size']!r} its "
+                                  "page states")
+            self.undeclared[url] = listed
             return _Cover("download_sha256")
         return _uncovered("declaration_lost",
                           f"the {what} declares no checksum, and {self.repository or 'its repository'} is not "
@@ -1518,6 +1572,14 @@ def _rejected_member_count(record: dict, depth: int = 0) -> int:
     return count
 
 
+def _every_member_crc_verified(record: "dict | None", depth: int = 0) -> bool:
+    """Whether the extractor checked a CRC for every member of an archive and of every archive inside it."""
+    if not isinstance(record, dict) or record.get("crc_verified") is not True or depth >= 8:
+        return False
+    nested = record.get("nested") or []
+    return isinstance(nested, list) and all(_every_member_crc_verified(item, depth + 1) for item in nested)
+
+
 def _read_archive_listing(path: Path, recorded_sha256: str, name: str) -> _ArchiveListing:
     """The files and folders an archive's recorded listing says were extracted."""
     try:
@@ -1572,6 +1634,8 @@ def _lineage_checksum_basis(owner: dict, evidence: dict, candidates: list[str]) 
     uncovered = [(item, cover) for item, cover in covers if not cover.basis]
     covered = [cover for _, cover in covers if cover.basis]
     archives = {cover.archive: cover for cover in covered if cover.archive and cover.basis == "archive_verified"}
+    # Named as Interactive's statement names it: "published SHA-256" where that is what was compared.
+    algorithms = sorted({ALGORITHM_NAMES.get(cover.archive_algorithm, "") for cover in archives.values()} - {""})
     evidence.update({
         "lineage_rows": sum(len(rows) for rows in lineage.rows.values()),
         "inputs_by_basis": dict(Counter(cover.basis for cover in covered)),
@@ -1597,8 +1661,6 @@ def _lineage_checksum_basis(owner: dict, evidence: dict, candidates: list[str]) 
     if basis == "archive_verified":
         without_crc = evidence["archives_without_member_crc"]
         own = counts.get("verified", 0)
-        # Named as Interactive's statement names it: "published SHA-256" where that is what was compared.
-        algorithms = sorted({ALGORITHM_NAMES.get(cover.archive_algorithm, "") for cover in archives.values()} - {""})
         wording = _archive_wording(algorithms)
         evidence["archive_algorithms"] = algorithms
         return (
@@ -1611,6 +1673,32 @@ def _lineage_checksum_basis(owner: dict, evidence: dict, candidates: list[str]) 
             + f".{converted} The archived inputs' own checksums were not compared, so no artifact may call them "
             f"checksum-verified; the permitted wording is '{wording}'. Whether this basis passes is "
             "the user's decision, not yet taken.",
+            evidence,
+        )
+    if lineage.undeclared:
+        rows = list(lineage.undeclared.values())
+        evidence["files_listed_without_checksum"] = [
+            {key: row[key] for key in ("file_name", "url", "stated_size", "read_on")} for row in rows]
+        on_sha256 = counts.get("download_sha256", 0)
+        others = len(candidates) - on_sha256
+        if archives:
+            evidence["archive_algorithms"] = algorithms
+        # Nothing was compared for these archives, but the extractor may have checked a CRC for every member.
+        unstated = {cover.archive for cover in covered if cover.archive and cover.basis == "download_sha256"}
+        members_checked = bool(unstated) and all(
+            _every_member_crc_verified(lineage.extractions.get(archive)) for archive in unstated)
+        evidence["undeclared_archive_members_crc_verified"] = members_checked
+        shown = ", ".join(f"{row['file_name']} (read {row['read_on']})" for row in rows[:3])
+        return (
+            "download_sha256",
+            f"{lineage.repository} lists {len(rows)} of the files these inputs came out of without a checksum on its "
+            f"own page: {shown}"
+            f"{', and others' if len(rows) > 3 else ''}. So nothing could be compared with a source value for "
+            f"{on_sha256} of the {len(candidates)} inputs. Their integrity rests on the sha256 recorded at download "
+            "and on a size that agrees with the page's"
+            + (", and every member of these archives matched its CRC at extraction" if members_checked else "")
+            + (f"; the other {others} rest on a published checksum, of their own or of their archive" if others else "")
+            + f".{converted} No artifact may describe these inputs as checksum-verified.",
             evidence,
         )
     return (
@@ -1796,6 +1884,11 @@ def check_checksum_coverage(report: Report, provenance: dict | None, reason: str
     decided on 2026-09-25 that such a unit proceeds on the sha256 recorded at download, with the
     warning saying so, and that no artifact may then call its inputs checksum-verified. A partial
     declaration is still a FAIL: some files could be compared and the rest were not.
+
+    A FILE THE REPOSITORY'S OWN PAGE LISTS WITHOUT A CHECKSUM, in a repository that publishes them for
+    others, is a WARN in the same way, and only where the page was read and says so: the file is in
+    undeclared-checksums.tsv, the unit declares no checksum for its name, and the download has the size
+    the page states. Without that register row it is a declaration lost on the way in, and a FAIL.
 
     A split part carries its raw owner's verdict. Read on the part alone, the record is absent
     and a FAIL on the parent would become a mere absence on the part. Its own inputs are resolved
@@ -11481,6 +11574,10 @@ ARCHIVE_WORDING = re.compile(
 )
 
 
+# What a sentence must say as well where only some archives of a unit had a published checksum.
+UNPUBLISHED_WORDING = re.compile(r"archives?\s+for\s+which\s+no\s+checksum\s+was\s+published", re.IGNORECASE)
+
+
 def _claim_is_negated(sentence: str, start: int, end: int | None = None) -> bool:
     if end is not None and NEGATED_AFTER.match(sentence[end:]):
         return True
@@ -11506,7 +11603,9 @@ def check_no_unearned_checksum_claim(report: Report, provenance: dict | None, ou
     compared with a published MD5. For them, and only for them, the artifact may say they were
     "extracted from an archive whose published MD5 matched" (ARCHIVE_WORDING), which is neither counted
     nor set aside. Said of inputs that rest on a download sha256, where the repository published no
-    checksum at all, the same wording is a claim.
+    checksum at all, the same wording is a claim. Where a unit holds both kinds, the wording is allowed
+    in a sentence that also says which inputs came "from an archive for which no checksum was published",
+    as Interactive's own sentence does; without that it speaks for inputs it is not true of.
     """
     stage = "before-publish"
     title = "No artifact calls unverified inputs checksum-verified"
@@ -11528,6 +11627,9 @@ def check_no_unearned_checksum_claim(report: Report, provenance: dict | None, ou
         report.add("SUM-2", stage, title, NOT_EVALUABLE, "No publication artifact is present.")
         return
     archive = kind == "archive_verified"
+    by_basis = basis_evidence.get("inputs_by_basis") or {}
+    mixed = kind == "download_sha256" and by_basis.get("archive_verified", 0) > 0
+    unstated_inputs, inputs = by_basis.get("download_sha256", 0), sum(by_basis.values())
     algorithms = basis_evidence.get("archive_algorithms") or []
     allowed = _archive_wording(algorithms)
     compared = " or ".join(algorithms) or "MD5"
@@ -11542,8 +11644,11 @@ def check_no_unearned_checksum_claim(report: Report, provenance: dict | None, ou
                 spans = [wording.span() for wording in ARCHIVE_WORDING.finditer(sentence)]
                 for _span in spans:
                     where = f"{path.name}:{member}: {sentence.strip()[:160]!r}"
-                    if archive:
+                    if archive or (mixed and UNPUBLISHED_WORDING.search(sentence)):
                         permitted.append(where)
+                    elif mixed:
+                        claims.append(f"{where} (it does not say that {unstated_inputs} of the {inputs} inputs came "
+                                      "from an archive for which no checksum was published)")
                     else:
                         claims.append(f"{where} (no archive's published MD5 was compared for these inputs)")
                 for match in CHECKSUM_CLAIM.finditer(sentence):
@@ -11559,13 +11664,16 @@ def check_no_unearned_checksum_claim(report: Report, provenance: dict | None, ou
                         continue
                     to_read.append({"source": f"{path.name}:{member}", "sentence": sentence.strip()})
     read_evidence = {**_to_read_evidence("SUM-2", to_read), "unread": unread[:20]}
-    if archive:
+    if archive or mixed:
         read_evidence.update(basis=kind, permitted_wording=permitted[:20], permitted_wording_count=len(permitted))
     if claims:
         report.add("SUM-2", stage, title, FAIL,
                    "A published artifact calls these inputs checksum-verified, but only the archive they were "
                    f"extracted from was compared with its published {compared}, and their own checksums were not. "
                    f"The permitted wording is '{allowed}'." if archive else
+                   "A published artifact calls these inputs checksum-verified, but no checksum was published for "
+                   f"{unstated_inputs} of the {inputs} inputs and none was compared for them."
+                   if unstated_inputs < inputs else
                    "A published artifact calls these inputs checksum-verified, but the repository "
                    "published no checksum and none was compared.",
                    claims=claims[:10], claim_count=len(claims),
