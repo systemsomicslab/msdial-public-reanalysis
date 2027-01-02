@@ -7,6 +7,9 @@ For read-only schema-4 next-campaign planning and inventory, see
 [Schema-4 campaign review](docs/campaign-schema4-review.md). Review bundles cannot
 be approved or executed and never update a running campaign.
 
+Alignment cells that MS-DIAL 5 left at 0 although the file has signal are repaired in
+finished units as [Repair of gap-filled zeros](docs/repair-gap-filled-zeros.md) describes.
+
 This local workspace connects Claude Code to two independently testable MCP
 servers:
 
